@@ -91,12 +91,12 @@ test("shows nothing when bcol did not ask for a session", async () => {
 
 test("explains what went wrong", async () => {
   const failures = [
-    [() => ({ status: "error", message: "disco lleno" }), /disco lleno/],
+    [() => ({ status: "error", message: "disk full" }), /disk full/],
     [
       () => {
         throw new Error("Specified native messaging host not found.");
       },
-      /bcol extension instalar/,
+      /bcol extension install/,
     ],
   ];
   for (const [answer, explanation] of failures) {

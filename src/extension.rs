@@ -60,11 +60,11 @@ pub fn write_files(paths: &Paths) -> Result<bool> {
 }
 
 /// Allows the extension to start `program` from `browser`, and only from it:
-/// `bcol ingresar` needs to know which browser to open.
+/// `bcol login` needs to know which browser to open.
 pub fn connect(paths: &Paths, browser: Browser, program: &Path) -> Result<()> {
     let manifest = json!({
         "name": HOST_NAME,
-        "description": "Recibe la sesión de Bancolombia para el comando bcol",
+        "description": "Receives the Bancolombia session for the bcol command",
         "path": program,
         "type": "stdio",
         "allowed_origins": [origin()],

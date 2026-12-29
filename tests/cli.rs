@@ -168,26 +168,20 @@ async fn logs_in_through_the_browser_extension() {
     let computer = Computer::new().await;
     computer.serve_accounts().await;
     computer
-        .bcol(&["ingresar", "--sin-abrir"])
+        .bcol(&["login", "--no-open"])
         .assert()
         .code(1)
-        .stderr(contains("bcol extension instalar"));
+        .stderr(contains("bcol extension install"));
 
     computer
-        .bcol(&[
-            "extension",
-            "instalar",
-            "--navegador",
-            "edge",
-            "--sin-abrir",
-        ])
+        .bcol(&["extension", "install", "--browser", "edge", "--no-open"])
         .assert()
         .success()
         .stdout(contains("edge://extensions"));
     assert_eq!(deliver_session(&computer), json!({"status": "ignored"}));
 
     let login = computer
-        .bcol(&["ingresar", "--sin-abrir"])
+        .bcol(&["login", "--no-open"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -204,14 +198,14 @@ async fn logs_in_through_the_browser_extension() {
     output
         .assert()
         .success()
-        .stdout(contains("Microsoft Edge").and(contains("bcol movimientos 1234")));
+        .stdout(contains("Microsoft Edge").and(contains("bcol transactions 1234")));
     assert_eq!(deliver_session(&computer), json!({"status": "ignored"}));
-    computer.bcol(&["sesion"]).assert().success();
+    computer.bcol(&["status"]).assert().success();
 
-    computer.bcol(&["salir"]).assert().success();
-    computer.bcol(&["sesion"]).assert().code(3);
+    computer.bcol(&["logout"]).assert().success();
+    computer.bcol(&["status"]).assert().code(3);
     computer
-        .bcol(&["extension", "quitar"])
+        .bcol(&["extension", "remove"])
         .assert()
         .success()
         .stdout(contains("edge://extensions"));
@@ -222,12 +216,12 @@ async fn lists_accounts_in_every_format() {
     let computer = Computer::ready().await;
 
     computer
-        .bcol(&["cuentas"])
+        .bcol(&["accounts"])
         .assert()
         .success()
         .stdout(contains(SAVINGS).and(contains("$1.234.567,89")));
     computer
-        .bcol(&["cuentas", "--formato", "csv"])
+        .bcol(&["accounts", "--format", "csv"])
         .assert()
         .success()
         .stdout(
@@ -264,10 +258,10 @@ async fn lists_accounts_in_every_format() {
 #[tokio::test]
 async fn lists_every_page_of_movements() {
     let computer = Computer::ready().await;
-    let range = ["--desde", "2026-01-01", "--hasta", "2026-01-31"];
+    let range = ["--from", "2026-01-01", "--to", "2026-01-31"];
 
     computer
-        .bcol(&[&["movimientos", "1234", "--formato", "csv"], &range[..]].concat())
+        .bcol(&[&["transactions", "1234", "--format", "csv"], &range[..]].concat())
         .assert()
         .success()
         .stdout(
@@ -277,40 +271,40 @@ async fn lists_every_page_of_movements() {
              2026-01-01,RETIRO EN CAJERO,-200000,\n",
         );
     computer
-        .bcol(&[&["movimientos", "1234"], &range[..]].concat())
+        .bcol(&[&["transactions", "1234"], &range[..]].concat())
         .assert()
         .success()
-        .stdout(contains("Neto $2.787.499,50").and(contains('\u{1b}').not()));
+        .stdout(contains("Net $2.787.499,50").and(contains('\u{1b}').not()));
 }
 
 #[tokio::test]
 async fn failures_have_their_own_exit_code() {
     let computer = Computer::new().await;
-    for wrong in [&["12"][..], &["1234", "--desde", "2999-01-01"]] {
+    for wrong in [&["12"][..], &["1234", "--from", "2999-01-01"]] {
         computer
-            .bcol(&[&["movimientos"], wrong].concat())
+            .bcol(&[&["transactions"], wrong].concat())
             .assert()
             .code(2);
     }
     computer
-        .bcol(&["cuentas"])
+        .bcol(&["accounts"])
         .assert()
         .code(3)
         .stdout("")
-        .stderr(contains("bcol ingresar"));
+        .stderr(contains("bcol login"));
 
     computer.save_session();
-    computer.bcol(&["cuentas"]).assert().code(1);
+    computer.bcol(&["accounts"]).assert().code(1);
 
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(401))
         .mount(&computer.bank)
         .await;
     computer
-        .bcol(&["cuentas"])
+        .bcol(&["accounts"])
         .assert()
         .code(3)
-        .stderr(contains("venció"));
+        .stderr(contains("expired"));
     assert!(computer.store().load().unwrap().is_none());
 }
 
@@ -423,7 +417,7 @@ async fn mcp_tells_the_assistant_how_to_recover() {
     let accounts = assistant.call("get_accounts", json!({}));
     assert_eq!(accounts["isError"], true);
     let text = accounts["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("bcol ingresar"), "{text}");
+    assert!(text.contains("bcol login"), "{text}");
 
     let bad_date = json!({"account": "1234", "from": "yesterday"});
     let transactions = assistant.call("get_transactions", bad_date);

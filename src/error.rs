@@ -1,7 +1,7 @@
 //! Crate-wide error type.
 //!
-//! Messages are written for the person using the CLI, so they are in Spanish.
-//! They must never contain tokens, cookies or raw responses from the bank.
+//! Messages are written for the person using the CLI. They must never contain
+//! tokens, cookies or raw responses from the bank.
 
 use std::{io, path::PathBuf};
 
@@ -10,82 +10,82 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("no hay una sesión activa; ejecuta `bcol ingresar`")]
+    #[error("there is no active session; run `bcol login`")]
     NoSession,
 
-    #[error("la sesión venció; ejecuta `bcol ingresar` para entrar de nuevo")]
+    #[error("the session expired; run `bcol login` to start a new one")]
     SessionExpired,
 
-    #[error("la sesión lleva {minutes} min sin uso y ya debió vencer; ejecuta `bcol ingresar`")]
+    #[error("the session was idle for {minutes} min and must have expired; run `bcol login`")]
     SessionIdle { minutes: i64 },
 
     #[error(
-        "no llegó ninguna sesión; revisa que la extensión esté activa \
-         y que alcances a ver tus productos en la página del banco"
+        "no session arrived; check that the extension is on \
+         and that you can see your accounts on the bank's website"
     )]
     LoginTimedOut,
 
-    #[error("ingreso cancelado")]
+    #[error("login cancelled")]
     LoginCancelled,
 
-    #[error("falta conectar el navegador; ejecuta `bcol extension instalar`")]
+    #[error("no browser is connected yet; run `bcol extension install`")]
     ExtensionNotInstalled,
 
-    #[error("no encontré Chrome, Edge, Brave ni Chromium; elige uno con `--navegador`")]
+    #[error("could not find Chrome, Edge, Brave or Chromium; choose one with `--browser`")]
     NoSupportedBrowser,
 
-    #[error("no se pudo consultar al banco")]
+    #[error("could not reach the bank")]
     Network(#[source] reqwest::Error),
 
-    #[error("el banco rechazó la consulta (HTTP {status}): {message}")]
+    #[error("the bank rejected the request (HTTP {status}): {message}")]
     Rejected { status: u16, message: String },
 
     #[error(
-        "el banco respondió algo que no es JSON (HTTP {status}); \
-         puede ser un bloqueo o un cambio en su página"
+        "the bank's response is not JSON (HTTP {status}); \
+         it may be blocking the request, or its website may have changed"
     )]
     NotJson { status: u16 },
 
     /// Carries the location of the mismatch only: serde's own message can
     /// quote the offending value, which may be an account number.
-    #[error("la respuesta del banco cambió de formato en `{path}`")]
+    #[error("the format of the bank's response changed at `{path}`")]
     UnexpectedFormat { path: String },
 
-    #[error("la sesión guardada tiene un dato que no se puede enviar (`{name}`)")]
+    #[error("the saved session has a value that cannot be sent (`{name}`)")]
     InvalidHeader { name: String },
 
-    #[error("no encontré una cuenta terminada en `{query}`; revisa `bcol cuentas`")]
+    #[error("no account ends in `{query}`; check `bcol accounts`")]
     AccountNotFound { query: String },
 
-    #[error("hay varias cuentas terminadas en `{query}`; escribe más dígitos")]
+    #[error("several accounts end in `{query}`; type more digits")]
     AmbiguousAccount { query: String },
 
-    #[error("escribe al menos los últimos 4 dígitos de la cuenta")]
+    #[error("type at least the last 4 digits of the account")]
     AccountTooShort,
 
-    #[error("la fecha inicial ({from}) es posterior a la final ({to})")]
+    #[error("the first day ({from}) is after the last one ({to})")]
     InvalidPeriod {
         from: jiff::civil::Date,
         to: jiff::civil::Date,
     },
 
-    #[error("hay demasiados movimientos en ese periodo; usa un rango de fechas más corto")]
+    #[error("there are too many transactions in that period; use a shorter one")]
     TooManyTransactions,
 
-    #[error("no se pudo usar `{}`", path.display())]
+    #[error("could not use `{}`", path.display())]
     File { path: PathBuf, source: io::Error },
 
     #[cfg(windows)]
-    #[error("no se pudo escribir en el registro de Windows: {0}")]
+    #[error("could not write to the Windows registry: {0}")]
     Registry(String),
 
-    #[error("no se pudo ubicar la carpeta personal del usuario")]
+    #[error("could not find the user's home folder")]
     NoHomeDirectory,
 
-    #[error("no se pudo escribir la salida")]
+    #[error("could not write the output")]
     Output(#[from] io::Error),
 
-    #[error("falló el servidor MCP: {0}")]
+    #[error("the MCP server failed: {0}")]
     Mcp(String),
 }
 

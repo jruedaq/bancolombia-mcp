@@ -20,18 +20,18 @@ Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con
 > Este es un proyecto personal y **no oficial**: no está afiliado a Bancolombia ni cuenta con su aprobación. Usa la API interna de su página web, que puede cambiar o bloquearse sin aviso. Revisa los términos del banco antes de usarlo; lo usas bajo tu responsabilidad.
 
 ```console
-$ bcol saldo
-┌─────────────────┬──────────────────┐
-│ Cuenta          ┆ Saldo disponible │
-╞═════════════════╪══════════════════╡
-│ Ahorros *1234   ┆    $4.825.350,75 │
-│ Corriente *5678 ┆    $1.200.000,00 │
-└─────────────────┴──────────────────┘
+$ bcol balance
+┌────────────────┬───────────────────┐
+│ Account        ┆ Available balance │
+╞════════════════╪═══════════════════╡
+│ Savings *1234  ┆     $4.825.350,75 │
+│ Checking *5678 ┆     $1.200.000,00 │
+└────────────────┴───────────────────┘
 
-$ bcol movimientos 1234 --desde 2026-12-01 --hasta 2026-12-28
-Ahorros *1234, del 2026-12-01 al 2026-12-28
+$ bcol transactions 1234 --from 2026-12-01 --to 2026-12-28
+Savings *1234, 2026-12-01 to 2026-12-28
 ┌────────────┬─────────────────────────┬───────────────┐
-│ Fecha      ┆ Descripción             ┆         Valor │
+│ Date       ┆ Description             ┆        Amount │
 ╞════════════╪═════════════════════════╪═══════════════╡
 │ 2026-12-27 ┆ COMPRA EN SUPERMERCADO  ┆  -$186.450,00 │
 │ 2026-12-26 ┆ TRANSFERENCIA RECIBIDA  ┆   $350.000,00 │
@@ -40,7 +40,7 @@ Ahorros *1234, del 2026-12-01 al 2026-12-28
 │ 2026-12-15 ┆ PAGO DE NOMINA          ┆ $3.850.000,00 │
 │ 2026-12-15 ┆ ABONO INTERESES AHORROS ┆       $812,36 │
 └────────────┴─────────────────────────┴───────────────┘
-Entró $4.200.812,36   Salió $728.750,00   Neto $3.472.062,36
+In $4.200.812,36   Out $728.750,00   Net $3.472.062,36
 ```
 
 <sup>Datos inventados.</sup>
@@ -69,21 +69,23 @@ cargo install --git https://github.com/jruedaq/bancolombia-mcp
 **2. Conecta tu navegador.** Solo se hace una vez:
 
 ```sh
-bcol extension instalar
+bcol extension install
 ```
 
-El comando prepara una extensión y te muestra cómo cargarla. Si no la quieres en el primer navegador que encuentre, elige otro con `--navegador edge`, `chrome`, `brave` o `chromium`.
+El comando prepara una extensión y te muestra cómo cargarla. Si tu navegador está en español, el botón «Load unpacked» dice «Cargar extensión sin empaquetar» o «Cargar descomprimida».
+
+Si no la quieres en el primer navegador que encuentre, elige otro con `--browser edge`, `chrome`, `brave` o `chromium`.
 
 **3. Inicia sesión**
 
 ```sh
-bcol ingresar
+bcol login
 ```
 
 Se abre la página del banco en tu navegador. Entra como siempre y, cuando veas tus productos, vuelve a la terminal: `bcol` ya puede consultarlos.
 
 > [!NOTE]
-> El banco cierra la sesión después de unos minutos sin uso. Cuando pase, ejecuta `bcol ingresar` de nuevo.
+> El banco cierra la sesión después de unos minutos sin uso. Cuando pase, ejecuta `bcol login` de nuevo.
 
 ## Uso con un asistente
 
@@ -108,7 +110,7 @@ claude mcp add --scope user bancolombia -- bcol mcp
 }
 ```
 
-Inicia sesión con `bcol ingresar` y pregunta, por ejemplo:
+Inicia sesión con `bcol login` y pregunta, por ejemplo:
 
 - «¿Cuánto tengo disponible en mis cuentas?»
 - «¿En qué se me fue la plata este mes?»
@@ -124,25 +126,25 @@ Inicia sesión con `bcol ingresar` y pregunta, por ejemplo:
 
 | Comando | Qué hace |
 |---|---|
-| `bcol ingresar` | Inicia sesión con tu navegador |
-| `bcol saldo` | Muestra los saldos sin revelar los números de cuenta |
-| `bcol cuentas` | Lista los productos con su número completo y saldo |
-| `bcol movimientos <cuenta>` | Lista los movimientos de los últimos 30 días |
-| `bcol sesion` | Muestra si hay una sesión guardada |
-| `bcol salir` | Borra la sesión guardada en este equipo |
-| `bcol extension quitar` | Borra la extensión de este equipo |
+| `bcol login` | Inicia sesión con tu navegador |
+| `bcol balance` | Muestra los saldos sin revelar los números de cuenta |
+| `bcol accounts` | Lista los productos con su número completo y saldo |
+| `bcol transactions <cuenta>` | Lista los movimientos de los últimos 30 días |
+| `bcol status` | Muestra si hay una sesión guardada |
+| `bcol logout` | Borra la sesión guardada en este equipo |
+| `bcol extension remove` | Borra la extensión de este equipo |
 
 Para indicar la cuenta bastan sus últimos 4 dígitos. Las fechas van como `2026-01-31`:
 
 ```sh
-bcol movimientos 1234 --desde 2026-01-01 --hasta 2026-01-31
+bcol transactions 1234 --from 2026-01-01 --to 2026-01-31
 ```
 
-`saldo`, `cuentas` y `movimientos` también entregan JSON y CSV:
+`balance`, `accounts` y `transactions` también entregan JSON y CSV:
 
 ```sh
-bcol movimientos 1234 --formato csv > movimientos.csv
-bcol saldo --formato json | jq 'map(.available) | add'
+bcol transactions 1234 --format csv > movimientos.csv
+bcol balance --format json | jq 'map(.available) | add'
 ```
 
 Un valor positivo es plata que entró, y uno negativo, plata que salió.
@@ -162,7 +164,7 @@ sequenceDiagram
     participant C as bcol
     participant B as Página del banco
     participant E as Extensión
-    P->>C: bcol ingresar
+    P->>C: bcol login
     C->>B: Abre la página en tu navegador
     P->>B: Escribes tu usuario y tu clave
     B-->>E: La página carga tus productos
@@ -170,13 +172,13 @@ sequenceDiagram
     C->>B: Consulta saldos y movimientos
 ```
 
-La extensión solo observa las peticiones con las que la página carga tus productos, que ocurren después de que el banco te deja entrar. De ahí toma los datos que identifican la sesión y se los pasa a `bcol`, que los descarta si no ejecutaste `bcol ingresar`.
+La extensión solo observa las peticiones con las que la página carga tus productos, que ocurren después de que el banco te deja entrar. De ahí toma los datos que identifican la sesión y se los pasa a `bcol`, que los descarta si no ejecutaste `bcol login`.
 
 `bcol` se identifica ante el banco con su propio nombre. No imita un navegador ni intenta evadir bloqueos.
 
 ## Seguridad y privacidad
 
-- **La sesión se guarda en tu equipo**, en `~/.local/state/bcol/session.json` (en Windows, `%LOCALAPPDATA%\bcol`). En macOS y Linux solo tu usuario puede leer ese archivo. Se borra con `bcol salir` o cuando el banco la rechaza.
+- **La sesión se guarda en tu equipo**, en `~/.local/state/bcol/session.json` (en Windows, `%LOCALAPPDATA%\bcol`). En macOS y Linux solo tu usuario puede leer ese archivo. Se borra con `bcol logout` o cuando el banco la rechaza.
 - **Trátala como una clave.** Mientras esté vigente, quien copie ese archivo podría usar tu sesión. No uses `bcol` en equipos compartidos.
 - **El asistente ve lo que consulta.** Con el servidor MCP, los saldos y movimientos llegan al proveedor de tu asistente, por ejemplo Anthropic si usas Claude. Las descripciones pueden traer nombres de otras personas. De los números de cuenta solo se envían los últimos dígitos.
 - **La extensión pide lo mínimo:** ver las peticiones al dominio de la banca en línea y comunicarse con `bcol`. No lee ni modifica páginas.
@@ -200,10 +202,10 @@ Compara siempre los resultados con la página o la app del banco. Si algo no coi
 
 | Qué ves | Qué hacer |
 |---|---|
-| `no llegó ninguna sesión` | Revisa que la extensión esté activa y que alcances a ver tus productos en la página del banco |
-| La extensión muestra un `!` | Ejecuta `bcol extension instalar` otra vez. Si dejas el cursor sobre el ícono, verás la causa |
-| `el banco respondió algo que no es JSON` | El banco puede estar en mantenimiento o bloqueando la consulta. Espera antes de intentarlo de nuevo |
-| `la respuesta del banco cambió de formato` | El banco cambió su API: abre un issue con el mensaje |
+| `no session arrived` | Revisa que la extensión esté activa y que alcances a ver tus productos en la página del banco |
+| La extensión muestra un `!` | Ejecuta `bcol extension install` otra vez. Si dejas el cursor sobre el ícono, verás la causa |
+| `the bank's response is not JSON` | El banco puede estar en mantenimiento o bloqueando la consulta. Espera antes de intentarlo de nuevo |
+| `the format of the bank's response changed` | El banco cambió su API: abre un issue con el mensaje |
 | Tu asistente no encuentra `bcol` | En su configuración, reemplaza `bcol` por la ruta completa que muestra `which bcol` |
 
 Al reportar un problema, **no incluyas números de cuenta, saldos ni capturas de tus movimientos**. Este diagnóstico describe las respuestas del banco sin mostrar datos personales:
@@ -222,7 +224,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-Las pruebas usan un banco simulado con datos inventados: nunca contactan a Bancolombia. Los aportes son bienvenidos. El código y los commits van en inglés; lo que leen las personas, en español.
+Las pruebas usan un banco simulado con datos inventados: nunca contactan a Bancolombia. Los aportes son bienvenidos. Todo el proyecto está en inglés, menos este README.
 
 ## Licencia
 

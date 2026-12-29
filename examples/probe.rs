@@ -2,7 +2,7 @@
 //! Its report helps to support accounts that the author does not have.
 //!
 //! ```sh
-//! bcol ingresar
+//! bcol login
 //! cargo run --example probe
 //! ```
 //!
@@ -34,11 +34,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = SessionStore::open(&Paths::discover()?);
     let session = store.load()?.ok_or(Error::NoSession)?;
     let names: Vec<_> = session.headers().map(|(name, _)| name).collect();
-    println!("headers de la sesión: {}", names.join(" "));
+    println!("session headers: {}", names.join(" "));
 
     let client = BankClient::new(session, api_url())?;
     let accounts: Value = client.get(ACCOUNTS_PATH).await?;
-    println!("\n== cuentas ==\n{}", shape(&accounts, 0));
+    println!("\n== accounts ==\n{}", shape(&accounts, 0));
 
     let mut described = BTreeSet::new();
     for account in accounts["data"]["accounts"]
@@ -55,7 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn describe_transactions(client: &BankClient, number: &Value, kind: &str) {
-    println!("\n== movimientos de {} ==", code_or_mask(kind));
+    println!("\n== transactions of {} ==", code_or_mask(kind));
     let to = today_in_colombia();
     let from = to.saturating_sub(DAYS.days());
     let mut previous = None;
@@ -72,7 +72,7 @@ async fn describe_transactions(client: &BankClient, number: &Value, kind: &str) 
         let page: Value = match client.post(TRANSACTIONS_PATH, &body).await {
             Ok(page) => page,
             Err(error) => {
-                println!("página {key}: {}", mask_digits(&error.to_string()));
+                println!("page {key}: {}", mask_digits(&error.to_string()));
                 return;
             }
         };
@@ -82,7 +82,7 @@ async fn describe_transactions(client: &BankClient, number: &Value, kind: &str) 
         let transactions = page["data"]["transactions"].clone();
         let repeated = previous.as_ref() == Some(&transactions);
         println!(
-            "página {key}: {} movimientos, repetida: {repeated}, paginación: {}",
+            "page {key}: {} transactions, repeated: {repeated}, pagination: {}",
             transactions.as_array().map_or(0, Vec::len),
             pagination(&page),
         );
@@ -106,7 +106,7 @@ fn describe_signs(transactions: &Value) {
         signs.entry(kind).or_default()[usize::from(negative)] += 1;
     }
     for (kind, [positive, negative]) in signs {
-        println!("tipo {kind}: {positive} con monto positivo, {negative} con monto negativo");
+        println!("type {kind}: {positive} positive amounts, {negative} negative amounts");
     }
 }
 
@@ -127,7 +127,7 @@ fn pagination(value: &Value) -> Value {
                         // Page counters are small; larger numbers may be money.
                         Value::Number(number) if related => {
                             let small = number.as_i64().filter(|n| (0..1000).contains(n));
-                            let shown = small.map_or(json!("<número>"), |n| json!(n));
+                            let shown = small.map_or(json!("<number>"), |n| json!(n));
                             found.insert(name.clone(), shown);
                         }
                         _ => visit(field, found),
@@ -151,7 +151,7 @@ fn shape(value: &Value, depth: usize) -> String {
         Value::Null => "null".to_owned(),
         Value::Bool(_) => "bool".to_owned(),
         Value::Number(number) if number.is_f64() => "decimal".to_owned(),
-        Value::Number(_) => "entero".to_owned(),
+        Value::Number(_) => "integer".to_owned(),
         Value::String(text) => describe_text(text),
         Value::Array(items) => {
             let shapes: BTreeSet<_> = items.iter().map(|item| shape(item, depth)).collect();
@@ -174,16 +174,16 @@ fn shape(value: &Value, depth: usize) -> String {
 fn describe_text(text: &str) -> String {
     let masked = mask_digits(text);
     if is_code(text) {
-        format!("texto `{text}`")
+        format!("text `{text}`")
     } else if !text.is_empty() && masked.chars().all(|c| "#/-:.T Z".contains(c)) {
         let digits_only = masked.chars().all(|c| c == '#');
         if digits_only {
-            "texto de dígitos".to_owned()
+            "digits as text".to_owned()
         } else {
-            format!("texto con formato `{masked}`")
+            format!("text such as `{masked}`")
         }
     } else {
-        "texto".to_owned()
+        "text".to_owned()
     }
 }
 
@@ -201,7 +201,7 @@ fn code_or_mask(text: &str) -> String {
     if is_code(text) {
         text.to_owned()
     } else {
-        "<otro>".to_owned()
+        "<other>".to_owned()
     }
 }
 

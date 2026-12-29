@@ -42,10 +42,10 @@ impl AccountKind {
     /// Name shown to the customer.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Savings => "Ahorros",
-            Self::Checking => "Corriente",
-            Self::CreditCard => "Tarjeta de crédito",
-            Self::Other => "Otro",
+            Self::Savings => "Savings",
+            Self::Checking => "Checking",
+            Self::CreditCard => "Credit card",
+            Self::Other => "Other",
         }
     }
 }

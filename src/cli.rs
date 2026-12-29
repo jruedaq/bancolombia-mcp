@@ -1,4 +1,4 @@
-//! The commands of `bcol`. People read this output, so it is in Spanish.
+//! The commands of `bcol`.
 
 use std::{env, io, path::PathBuf, time::Duration};
 
@@ -19,7 +19,7 @@ use crate::{
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Consulta tus cuentas de Bancolombia. Proyecto no oficial y open source.
+/// Check your Bancolombia accounts. Unofficial, open source project.
 #[derive(Debug, Parser)]
 #[command(name = "bcol", version, disable_help_subcommand = true)]
 pub struct Cli {
@@ -27,90 +27,75 @@ pub struct Cli {
     command: Command,
 }
 
-// The hidden aliases are the English names of each command and option.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Inicia sesión con tu navegador
-    #[command(name = "ingresar", alias = "login")]
+    /// Log in with your browser
     Login(OpenArgs),
 
-    /// Lista tus productos con su número completo y saldo
-    #[command(name = "cuentas", alias = "accounts")]
+    /// List your accounts with their full number and balance
     Accounts(FormatArgs),
 
-    /// Muestra los saldos sin revelar los números de cuenta
-    #[command(name = "saldo", alias = "balance")]
+    /// Show your balances without revealing account numbers
     Balance(FormatArgs),
 
-    /// Lista los movimientos de una cuenta
-    #[command(name = "movimientos", alias = "transactions")]
+    /// List the transactions of an account
     Transactions(TransactionsArgs),
 
-    /// Muestra si hay una sesión guardada
-    #[command(name = "sesion", aliases = ["sesión", "status"])]
+    /// Show whether there is a saved session
     Status,
 
-    /// Borra la sesión guardada en este equipo
-    #[command(name = "salir", alias = "logout")]
+    /// Delete the session saved on this computer
     Logout,
 
-    /// Conecta tu navegador con bcol
-    #[command(name = "extension", alias = "extensión", subcommand)]
+    /// Connect your browser to bcol
+    #[command(subcommand)]
     Extension(ExtensionCommand),
 
-    /// Inicia el servidor MCP para asistentes de IA
+    /// Start the MCP server for AI assistants
     Mcp,
 }
 
 #[derive(Debug, Subcommand)]
 enum ExtensionCommand {
-    /// Prepara la extensión y la conecta con un navegador
-    #[command(name = "instalar", alias = "install")]
+    /// Set up the extension and connect it to a browser
     Install {
-        /// Navegador que usas para entrar al banco
-        #[arg(long = "navegador", alias = "browser", value_name = "NAVEGADOR")]
+        /// Browser you use to log in to the bank
+        #[arg(long)]
         browser: Option<Browser>,
 
         #[command(flatten)]
         open: OpenArgs,
     },
 
-    /// Borra la extensión de este equipo
-    #[command(name = "quitar", alias = "remove")]
+    /// Delete the extension from this computer
     Remove,
 }
 
 #[derive(Debug, Args)]
 struct OpenArgs {
-    /// No abre ventanas: solo indica qué hacer
-    #[arg(long = "sin-abrir", alias = "no-open")]
+    /// Do not open any window, only say what to do
+    #[arg(long)]
     no_open: bool,
 }
 
 #[derive(Debug, Args)]
 struct FormatArgs {
-    /// Formato de salida
-    #[arg(
-        long = "formato",
-        alias = "format",
-        value_name = "FORMATO",
-        default_value = "tabla"
-    )]
+    /// Output format
+    #[arg(long, default_value = "table")]
     format: Format,
 }
 
 #[derive(Debug, Args)]
 struct TransactionsArgs {
-    /// Número de la cuenta, o al menos sus últimos 4 dígitos
-    #[arg(value_name = "CUENTA")]
+    /// Account number, or at least its last 4 digits
     account: AccountQuery,
 
-    /// Primer día, como 2026-01-31 [por defecto: 30 días antes del último]
-    #[arg(long = "desde", alias = "from", value_name = "FECHA", value_parser = parse_date)]
+    /// First day, such as 2026-01-31 [default: 30 days before the last one]
+    #[arg(long, value_name = "DATE", value_parser = parse_date)]
     from: Option<Date>,
 
-    /// Último día, como 2026-01-31 [por defecto: hoy]
-    #[arg(long = "hasta", alias = "to", value_name = "FECHA", value_parser = parse_date)]
+    /// Last day, such as 2026-01-31 [default: today]
+    #[arg(long, value_name = "DATE", value_parser = parse_date)]
     to: Option<Date>,
 
     #[command(flatten)]
@@ -118,7 +103,7 @@ struct TransactionsArgs {
 }
 
 fn parse_date(text: &str) -> Result<Date, &'static str> {
-    text.parse().map_err(|_| "escribe la fecha como 2026-01-31")
+    text.parse().map_err(|_| "write the date as 2026-01-31")
 }
 
 impl Cli {
@@ -159,7 +144,7 @@ async fn log_in(paths: &Paths, store: SessionStore, args: &OpenArgs) -> Result<(
     extension::connect(paths, browser, &current_program()?)?;
     if extension::write_files(paths)? {
         println!(
-            "Actualicé la extensión. Recárgala en {} antes de entrar.\n",
+            "The extension was updated. Reload it in {} before you log in.\n",
             browser.extensions_page()
         );
     }
@@ -167,27 +152,24 @@ async fn log_in(paths: &Paths, store: SessionStore, args: &OpenArgs) -> Result<(
     login::receive_session(&store, LOGIN_TIMEOUT, || {
         let name = browser.name();
         if !args.no_open && browser.open(LOGIN_URL).is_ok() {
-            println!("Abrí la página del banco en {name}. Inicia sesión como siempre.");
+            println!("Opened the bank's website in {name}. Log in as usual.");
         } else {
-            println!("Abre esta página en {name} e inicia sesión como siempre:\n{LOGIN_URL}");
+            println!("Open this page in {name} and log in as usual:\n{LOGIN_URL}");
         }
-        println!("Espero hasta 5 minutos. Para cancelar, presiona Ctrl+C.");
+        println!("Waiting for up to 5 minutes. Press Ctrl+C to cancel.");
         Ok(())
     })
     .await?;
 
     let accounts = Bank::new(store).accounts().await?;
-    println!(
-        "\nListo, ya puedes consultar tus productos ({}).",
-        accounts.len()
-    );
+    println!("\nDone. Accounts found: {}.", accounts.len());
     if let Some(first) = Balance::of(&accounts).first() {
         println!(
-            "Prueba con `bcol saldo` o `bcol movimientos {}`.",
+            "Try `bcol balance` or `bcol transactions {}`.",
             first.account
         );
     }
-    println!("El banco cierra la sesión tras unos minutos sin uso.");
+    println!("The bank ends the session after a few minutes without use.");
     Ok(())
 }
 
@@ -200,7 +182,7 @@ fn show_status(store: &SessionStore) -> Result<()> {
         });
     };
     println!(
-        "Hay una sesión guardada. Vence en menos de {} min si no la usas.",
+        "There is a saved session. It expires in less than {} min unless you use it.",
         left.as_mins() + 1
     );
     Ok(())
@@ -208,9 +190,11 @@ fn show_status(store: &SessionStore) -> Result<()> {
 
 fn log_out(store: &SessionStore) -> Result<()> {
     if store.clear()? {
-        println!("Borré la sesión de este equipo. En el navegador sigue abierta: ciérrala allá.");
+        println!(
+            "Deleted the session from this computer. It is still open in the browser: log out there too."
+        );
     } else {
-        println!("No había una sesión guardada.");
+        println!("There was no saved session.");
     }
     Ok(())
 }
@@ -225,25 +209,24 @@ fn install_extension(paths: &Paths, browser: Option<Browser>, args: &OpenArgs) -
 
     let dir = paths.extension_dir();
     println!(
-        "La extensión quedó en esta carpeta:\n\
+        "The extension is in this folder:\n\
          {dir}\n\n\
-         Cárgala en {name}. Solo hace falta la primera vez:\n\
-         1. Abre {page}\n\
-         2. Activa el modo para desarrolladores.\n\
-         3. Elige «Cargar extensión sin empaquetar» y selecciona la carpeta.\n   \
-            Puede aparecer como «Cargar descomprimida» o «Load unpacked».{hint}\n\n\
-         Después ejecuta `bcol ingresar`.",
+         Load it in {name}. You only need to do this once:\n\
+         1. Open {page}\n\
+         2. Turn on developer mode.\n\
+         3. Choose \"Load unpacked\" and select the folder.{hint}\n\n\
+         Then run `bcol login`.",
         dir = dir.display(),
         name = browser.name(),
         page = browser.extensions_page(),
         hint = if cfg!(target_os = "macos") {
-            "\n   Si no ves la carpeta, presiona Cmd+Mayús+G y pega la ruta."
+            "\n   If you cannot see it, press Cmd+Shift+G and paste the path."
         } else {
             ""
         },
     );
     if installed.iter().any(|&other| other != browser) {
-        println!("\nPara usar otro navegador: `bcol extension instalar --navegador <NAVEGADOR>`.");
+        println!("\nTo use another browser: `bcol extension install --browser <BROWSER>`.");
     }
     if !args.no_open {
         // Only a convenience: the instructions already include the path.
@@ -255,15 +238,15 @@ fn install_extension(paths: &Paths, browser: Option<Browser>, args: &OpenArgs) -
 fn remove_extension(paths: &Paths) -> Result<()> {
     let browser = extension::connected_browser(paths);
     if !extension::remove(paths)? {
-        println!("La extensión no estaba instalada.");
+        println!("The extension was not installed.");
     } else if let Some(browser) = browser {
         println!(
-            "Borré la extensión. Quítala también de {}: {}",
+            "Deleted the extension. Remove it from {} too: {}",
             browser.name(),
             browser.extensions_page()
         );
     } else {
-        println!("Borré la extensión.");
+        println!("Deleted the extension.");
     }
     Ok(())
 }

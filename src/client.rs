@@ -225,7 +225,7 @@ fn rejection_message(body: &Value) -> String {
     .filter_map(Value::as_str)
     .map(str::trim)
     .find(|text| !text.is_empty())
-    .unwrap_or("sin explicación")
+    .unwrap_or("no explanation")
     .to_owned()
 }
 
@@ -264,7 +264,7 @@ mod tests {
             (json!({"errors": [{"reason": "motivo"}]}), "motivo"),
             (json!({"errors": [{"message": "plano"}]}), "plano"),
             (json!({"message": "raíz"}), "raíz"),
-            (json!({}), "sin explicación"),
+            (json!({}), "no explanation"),
         ];
         for (body, expected) in cases {
             assert_eq!(rejection_message(&body), expected);

@@ -16,4 +16,3 @@ pub mod native_host;
 pub mod output;
 pub mod paths;
 pub mod session;
-pub mod usage;

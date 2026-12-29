@@ -1,11 +1,11 @@
-# Cambios
+# Changelog
 
-El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y las versiones, [SemVer](https://semver.org/lang/es/).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [SemVer](https://semver.org).
 
-## [Sin publicar]
+## [Unreleased]
 
-### Agregado
+### Added
 
-- Comando `bcol` para consultar productos, saldos y movimientos, con salida en tabla, JSON y CSV.
-- Servidor MCP local con las herramientas `get_accounts`, `get_transactions` y `session_status`.
-- Extensión para Chrome, Edge, Brave y Chromium que entrega la sesión después de que entras a la página del banco.
+- `bcol` command to check accounts, balances and transactions, with table, JSON and CSV output.
+- Local MCP server with the `get_accounts`, `get_transactions` and `session_status` tools.
+- Extension for Chrome, Edge, Brave and Chromium that hands over the session after you log in on the bank's website.

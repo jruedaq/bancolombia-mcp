@@ -36,7 +36,7 @@ struct Header {
 #[serde(tag = "status", rename_all = "lowercase")]
 enum Reply {
     Saved,
-    /// Nobody ran `bcol ingresar`, so the session was not kept.
+    /// Nobody ran `bcol login`, so the session was not kept.
     Ignored,
     Error {
         message: String,
@@ -59,7 +59,7 @@ pub fn run(
     let reply = if caller == extension::origin() {
         receive(input, store)
     } else {
-        failure("extensión desconocida")
+        failure("unknown extension")
     };
     write_message(output, &reply)
 }
@@ -70,7 +70,7 @@ fn receive(input: &mut impl Read, store: &Result<SessionStore>) -> Reply {
         Err(error) => return failure(error),
     };
     let Ok(message) = read_message(input) else {
-        return failure("mensaje inválido");
+        return failure("invalid message");
     };
     match store.is_expecting_login() {
         Ok(true) => {}
@@ -82,7 +82,7 @@ fn receive(input: &mut impl Read, store: &Result<SessionStore>) -> Reply {
         .into_iter()
         .filter_map(|header| Some((header.name, header.value?)));
     let Some(session) = Session::from_web_request(headers) else {
-        return failure("la petición no traía una sesión");
+        return failure("the request had no session");
     };
     match store.save(&session) {
         Ok(()) => Reply::Saved,
@@ -201,7 +201,7 @@ mod tests {
             caller_of(&["bcol", "chrome-extension://abc/"]).as_deref(),
             Some("chrome-extension://abc/")
         );
-        assert_eq!(caller_of(&["bcol", "cuentas"]), None);
+        assert_eq!(caller_of(&["bcol", "accounts"]), None);
         assert_eq!(caller_of(&["bcol"]), None);
     }
 }

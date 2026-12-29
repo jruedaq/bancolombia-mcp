@@ -19,7 +19,6 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
-    #[value(name = "tabla", alias = "table")]
     Table,
     Json,
     Csv,
@@ -34,7 +33,7 @@ pub fn accounts(out: &mut impl Write, accounts: &[Account], format: Format) -> R
             csv(out, &columns, accounts)
         }
         Format::Table => {
-            let mut table = table(["Tipo", "Número", "Nombre", "Saldo disponible"], 3);
+            let mut table = table(["Type", "Number", "Name", "Available balance"], 3);
             for account in accounts {
                 table.add_row([
                     Cell::new(account.kind.label()),
@@ -57,7 +56,7 @@ pub fn balances(out: &mut impl Write, balances: &[Balance], format: Format) -> R
             csv(out, &columns, balances)
         }
         Format::Table => {
-            let mut table = table(["Cuenta", "Saldo disponible"], 1);
+            let mut table = table(["Account", "Available balance"], 1);
             for balance in balances {
                 table.add_row([
                     Cell::new(format!("{} *{}", balance.kind.label(), balance.account)),
@@ -81,16 +80,16 @@ pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) ->
             let account = &statement.account;
             writeln!(
                 out,
-                "{} {}, del {} al {}",
+                "{} {}, {} to {}",
                 account.kind.label(),
                 account.masked_number(),
                 statement.period.from,
                 statement.period.to,
             )?;
             if transactions.is_empty() {
-                return Ok(writeln!(out, "No hay movimientos.")?);
+                return Ok(writeln!(out, "No transactions.")?);
             }
-            let mut table = table(["Fecha", "Descripción", "Valor", "Referencia"], 2);
+            let mut table = table(["Date", "Description", "Amount", "Reference"], 2);
             for transaction in transactions {
                 let color = if transaction.amount.is_sign_negative() {
                     Color::Red
@@ -112,7 +111,7 @@ pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) ->
             let totals = Totals::of(transactions);
             Ok(writeln!(
                 out,
-                "{table}\nEntró {}   Salió {}   Neto {}",
+                "{table}\nIn {}   Out {}   Net {}",
                 money(totals.money_in, &account.currency),
                 money(totals.money_out, &account.currency),
                 money(totals.net, &account.currency),
@@ -296,11 +295,11 @@ mod tests {
 
         let output = render(|out| statement(out, &statement_, Format::Table));
 
-        assert!(output.starts_with("Ahorros *1234, del 2026-01-01 al 2026-01-31\n"));
+        assert!(output.starts_with("Savings *1234, 2026-01-01 to 2026-01-31\n"));
         assert!(output.contains("-$45.900,50"), "{output}");
-        assert!(!output.contains("Referencia"), "{output}");
+        assert!(!output.contains("Reference"), "{output}");
         assert!(
-            output.contains("Entró $3.000.000,00   Salió $45.900,50   Neto $2.954.099,50"),
+            output.contains("In $3.000.000,00   Out $45.900,50   Net $2.954.099,50"),
             "{output}"
         );
     }
@@ -311,7 +310,7 @@ mod tests {
 
         assert_eq!(
             render(|out| statement(out, &empty, Format::Table)),
-            "Ahorros *1234, del 2026-01-01 al 2026-01-31\nNo hay movimientos.\n"
+            "Savings *1234, 2026-01-01 to 2026-01-31\nNo transactions.\n"
         );
         assert_eq!(render(|out| statement(out, &empty, Format::Json)), "[]\n");
         assert_eq!(render(|out| accounts(out, &[], Format::Json)), "[]\n");

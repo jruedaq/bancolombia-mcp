@@ -7,9 +7,7 @@ use std::{
     process::ExitCode,
 };
 
-use bancolombia_mcp::{
-    cli::Cli, error::Error, native_host, paths::Paths, session::SessionStore, usage,
-};
+use bancolombia_mcp::{cli::Cli, error::Error, native_host, paths::Paths, session::SessionStore};
 use clap::Parser as _;
 use tracing_subscriber::{
     filter::{LevelFilter, Targets},
@@ -17,17 +15,12 @@ use tracing_subscriber::{
     prelude::*,
 };
 
-const USAGE_ERROR: u8 = 2;
-
 fn main() -> ExitCode {
     start_logging();
     if let Some(caller) = native_host::caller(env::args_os()) {
         return answer_browser(&caller);
     }
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
-        Err(error) => return stop_before_running(&error),
-    };
+    let cli = Cli::parse();
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -55,29 +48,11 @@ fn answer_browser(caller: &str) -> ExitCode {
     }
 }
 
-fn stop_before_running(error: &clap::Error) -> ExitCode {
-    match usage::requested_text(error) {
-        Some(text) if error.use_stderr() => {
-            eprint!("{text}");
-            ExitCode::from(USAGE_ERROR)
-        }
-        Some(text) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
-        None => {
-            eprintln!("Error: {}.", usage::explain(error));
-            eprintln!("Agrega `--help` para ver cómo se usa.");
-            ExitCode::from(USAGE_ERROR)
-        }
-    }
-}
-
 fn report(error: &Error) {
-    eprintln!("Error: {error}.");
+    eprintln!("error: {error}");
     let mut source = error.source();
     while let Some(cause) = source {
-        eprintln!("  Causa: {cause}");
+        eprintln!("  caused by: {cause}");
         source = cause.source();
     }
 }

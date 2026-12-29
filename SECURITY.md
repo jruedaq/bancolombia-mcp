@@ -1,21 +1,21 @@
-# Seguridad
+# Security
 
-## Reportar una vulnerabilidad
+## Reporting a vulnerability
 
-Usa el [formulario privado de GitHub](https://github.com/jruedaq/bancolombia-mcp/security/advisories/new). No abras un issue público ni incluyas tokens, cookies o datos reales de tus cuentas.
+Use [GitHub's private form](https://github.com/jruedaq/bancolombia-mcp/security/advisories/new). Do not open a public issue, and do not include tokens, cookies or real data from your accounts.
 
-Solo recibe correcciones la versión más reciente.
+Only the latest version receives fixes.
 
-Si crees que alguien usó tu sesión o tu clave, comunícate primero con el banco por sus canales oficiales.
+If you think someone used your session or your password, contact the bank first through its official channels.
 
-## Qué se considera una vulnerabilidad
+## What counts as a vulnerability
 
-- Que la sesión, el token o las cookies aparezcan en la salida, en los registros o en un archivo que otros usuarios del equipo puedan leer.
-- Que los datos de la sesión se envíen a un sitio distinto del banco.
-- Que `bcol` guarde una sesión sin que alguien haya ejecutado `bcol ingresar`.
-- Que el servidor MCP revele un número de cuenta completo o permita algo más que consultar.
+- The session, the token or the cookies show up in the output, in the logs, or in a file that other users of the computer can read.
+- Session data is sent anywhere other than the bank.
+- `bcol` saves a session when nobody ran `bcol login`.
+- The MCP server reveals a full account number, or allows anything beyond checking accounts.
 
-## Qué queda por fuera
+## What is out of scope
 
-- Un equipo ya comprometido. Un programa que se ejecute con tu usuario puede leer la sesión guardada, igual que podría leer los datos de tu navegador.
-- Los cambios o bloqueos de la página y la API del banco.
+- A computer that is already compromised. A program running as your user can read the saved session, just as it could read your browser's data.
+- Changes or blocks in the bank's website and API.

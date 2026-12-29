@@ -3,7 +3,7 @@
 // It only observes the requests the bank's web app makes to load the
 // customer's own products, which happen after the login is complete. It never
 // sees the login form, changes a page, or contacts any server: the only place
-// it talks to is `bcol`, which ignores the message unless `bcol ingresar` is
+// it talks to is `bcol`, which ignores the message unless `bcol login` is
 // waiting for it.
 
 const NATIVE_HOST = "io.github.jruedaq.bcol";
@@ -43,13 +43,13 @@ async function deliver(headers) {
   } catch (error) {
     // The browser reports here that `bcol` is missing or failed to start.
     console.warn(error);
-    await show("!", "bcol no respondió. Ejecuta «bcol extension instalar» en tu terminal.");
+    await show("!", "bcol did not answer. Run `bcol extension install` in your terminal.");
     return;
   }
   if (reply?.status === "saved") {
-    await show("✓", "bcol recibió tu sesión. Ya puedes volver a la terminal.");
+    await show("✓", "bcol received your session. You can go back to your terminal.");
   } else if (reply?.status === "error") {
-    await show("!", `bcol no pudo guardar la sesión: ${reply.message}`);
+    await show("!", `bcol could not save the session: ${reply.message}`);
   }
 }
 
