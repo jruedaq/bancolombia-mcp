@@ -29,6 +29,7 @@ pub enum AccountKind {
     Savings,
     Checking,
     CreditCard,
+    Investment,
     Other,
 }
 
@@ -39,8 +40,6 @@ impl AccountKind {
             Self::Savings
         } else if code.contains("CORRIENTE") {
             Self::Checking
-        } else if code.contains("TARJETA") {
-            Self::CreditCard
         } else {
             Self::Other
         }
@@ -52,20 +51,45 @@ impl AccountKind {
             Self::Savings => "Savings",
             Self::Checking => "Checking",
             Self::CreditCard => "Credit card",
+            Self::Investment => "Investment",
             Self::Other => "Other",
         }
     }
 }
 
+/// The money in an account, or the debt of a credit card. What does not apply
+/// or the bank does not say is missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Amounts {
+    /// What can be used right now. In a credit card that is credit, not money
+    /// that the customer has.
+    #[serde(serialize_with = "amount::serialize_optional")]
+    #[schemars(with = "Option<f64>")]
+    pub available: Option<Decimal>,
+    /// Everything in the account, even what cannot be used right now.
+    #[serde(serialize_with = "amount::serialize_optional")]
+    #[schemars(with = "Option<f64>")]
+    pub total: Option<Decimal>,
+    /// What the customer owes on a credit card, in `currency`.
+    #[serde(serialize_with = "amount::serialize_optional")]
+    #[schemars(with = "Option<f64>")]
+    pub owed: Option<Decimal>,
+    /// What the customer owes on a credit card in US dollars, besides `owed`.
+    #[serde(serialize_with = "amount::serialize_optional")]
+    #[schemars(with = "Option<f64>")]
+    pub owed_usd: Option<Decimal>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Account {
+    /// The bank only gives the last digits of a credit card, as in `*1234`.
     pub number: String,
-    /// Name that the customer gave to the account.
+    /// Name that the customer gave to the account, or that of the product.
     pub name: Option<String>,
     pub kind: AccountKind,
     pub currency: String,
-    #[serde(serialize_with = "amount::serialize")]
-    pub available: Decimal,
+    #[serde(flatten)]
+    pub amounts: Amounts,
     /// The bank's code for the kind of account, which it expects back when
     /// asked for movements.
     #[serde(skip)]
@@ -84,14 +108,12 @@ impl Account {
 pub struct Balance {
     /// Last digits of the account number, enough to tell it from the others.
     pub account: String,
-    /// Name that the customer gave to the account.
+    /// Name that the customer gave to the account, or that of the product.
     pub name: Option<String>,
     pub kind: AccountKind,
     pub currency: String,
-    /// Money available right now.
-    #[serde(serialize_with = "amount::serialize")]
-    #[schemars(with = "f64")]
-    pub available: Decimal,
+    #[serde(flatten)]
+    pub amounts: Amounts,
 }
 
 impl Balance {
@@ -105,7 +127,7 @@ impl Balance {
                 name: account.name.as_deref().map(mask_long_numbers),
                 kind: account.kind,
                 currency: account.currency.clone(),
-                available: account.available,
+                amounts: account.amounts.clone(),
             })
             .collect()
     }
@@ -266,12 +288,16 @@ impl Totals {
 pub mod amount {
     use rust_decimal::Decimal;
     use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer, de};
-    use serde_json::Number;
+    use serde_json::{Number, Value};
 
-    /// Reads the number through its shortest text form, which matches what the
-    /// bank wrote for any amount of up to 15 digits.
+    /// Reads a number, even if it comes as text. The shortest text form of a
+    /// number matches what the bank wrote for any amount of up to 15 digits.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Decimal, D::Error> {
-        let text = Number::deserialize(deserializer)?.to_string();
+        let text = match Value::deserialize(deserializer)? {
+            Value::Number(number) => number.to_string(),
+            Value::String(text) => text,
+            _ => return Err(de::Error::custom("the amount is not a number")),
+        };
         text.parse()
             .or_else(|_| Decimal::from_scientific(&text))
             .map_err(|_| de::Error::custom("the amount is out of range"))
@@ -284,6 +310,16 @@ pub mod amount {
             .parse()
             .expect("a decimal is also a JSON number");
         number.serialize(serializer)
+    }
+
+    pub fn serialize_optional<S: Serializer>(
+        amount: &Option<Decimal>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match amount {
+            Some(amount) => serialize(amount, serializer),
+            None => serializer.serialize_none(),
+        }
     }
 }
 
@@ -301,7 +337,10 @@ mod tests {
             name: Some("Prueba".to_owned()),
             kind: AccountKind::Savings,
             currency: "COP".to_owned(),
-            available: dec!(1500000.50),
+            amounts: Amounts {
+                available: Some(dec!(1500000.50)),
+                ..Amounts::default()
+            },
             bank_type: "CUENTA_DE_AHORRO".to_owned(),
         }
     }
@@ -315,8 +354,7 @@ mod tests {
         let cases = [
             ("CUENTA_DE_AHORRO", AccountKind::Savings),
             ("CUENTA_CORRIENTE", AccountKind::Checking),
-            ("TARJETA_DE_CREDITO", AccountKind::CreditCard),
-            ("CREDITO_HIPOTECARIO", AccountKind::Other),
+            ("CUENTA_NUEVA", AccountKind::Other),
         ];
         for (code, expected) in cases {
             assert_eq!(AccountKind::from_bank_type(code), expected, "{code}");
@@ -467,6 +505,7 @@ mod tests {
             ("1234567890123.45", "1234567890123.45"),
             ("-50000", "-50000"),
             ("1500000.0", "1500000"),
+            ("\"1500000.50\"", "1500000.5"),
         ];
         for (sent, written) in cases {
             let mut json = serde_json::Deserializer::from_str(sent);
@@ -486,6 +525,9 @@ mod tests {
                 "kind": "savings",
                 "currency": "COP",
                 "available": 1_500_000.5,
+                "total": null,
+                "owed": null,
+                "owed_usd": null,
             })
         );
     }

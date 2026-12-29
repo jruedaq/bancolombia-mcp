@@ -51,7 +51,10 @@ pub enum Error {
     #[error("the format of the bank's response changed at `{path}`")]
     UnexpectedFormat { path: String },
 
-    #[error("no account ends in `{query}`; check `bcol accounts`")]
+    #[error(
+        "no savings or checking account ends in `{query}`, and bcol cannot list the \
+         transactions of cards and funds yet; check `bcol accounts`"
+    )]
     AccountNotFound { query: String },
 
     #[error("several accounts end in `{query}`; type more digits")]

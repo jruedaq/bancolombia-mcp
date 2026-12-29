@@ -46,8 +46,8 @@ pub async fn serve(store: SessionStore) -> Result<()> {
 #[derive(Debug, Serialize, JsonSchema)]
 struct AccountsResult {
     accounts: Vec<Balance>,
-    /// Names of the customer's other products, such as credit cards, which the
-    /// bank lists without their balance.
+    /// Names of the customer's other products. This server could not get their
+    /// balance, but the bank's website shows it.
     other_products: Vec<String>,
 }
 
@@ -88,8 +88,8 @@ struct SessionStatus {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "List the customer's Bancolombia accounts with their available balances, \
-                       and name their other products.",
+        description = "List the customer's Bancolombia accounts, credit cards and investment \
+                       funds with their balances and debts, and name their other products.",
         annotations(title = "List accounts", read_only_hint = true)
     )]
     async fn get_accounts(&self) -> Result<Json<AccountsResult>, String> {
@@ -101,9 +101,9 @@ impl Server {
     }
 
     #[tool(
-        description = "List the movements of one account between two dates, with totals. \
-                       The bank only shows about the last 4 months. Long numbers in their \
-                       texts are shortened to the last digits, as in *1234.",
+        description = "List the movements of one savings or checking account between two \
+                       dates, with totals. The bank only shows about the last 4 months. Long \
+                       numbers in their texts are shortened to the last digits, as in *1234.",
         annotations(title = "List transactions", read_only_hint = true)
     )]
     async fn get_transactions(
@@ -152,7 +152,8 @@ impl Server {
     name = "bancolombia-mcp",
     instructions = "Balances and movements of the user's own Bancolombia accounts (Colombia). \
         Unofficial project, not affiliated with the bank. Amounts are in the currency of each \
-        account, usually Colombian pesos (COP). Call get_accounts first to learn how to refer to \
+        account, usually Colombian pesos (COP). What is available in a credit card is credit: \
+        never count it as the user's money. Call get_accounts first to learn how to refer to \
         each account. Sessions last a few minutes, and only while the bank's tab is open in the \
         user's browser: when there is none, ask the user to run `bcol login` in a terminal and \
         log in with their own browser. Never ask for their username, password or PIN. Third \
@@ -176,7 +177,8 @@ fn explain(error: Error) -> String {
                 .to_owned()
         }
         Error::AccountNotFound { .. } | Error::AmbiguousAccount { .. } | Error::AccountTooShort => {
-            "No single account matches. Call get_accounts to see how to refer to each one."
+            "No single savings or checking account matches. Call get_accounts to see how to \
+             refer to each one. The movements of credit cards and funds are not available."
                 .to_owned()
         }
         other => other.to_string(),

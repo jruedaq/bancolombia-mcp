@@ -39,6 +39,8 @@ pub fn today_in_colombia() -> Date {
 #[serde(tag = "query", rename_all = "snake_case")]
 pub enum Query {
     Accounts,
+    Cards,
+    Funds,
     Transactions {
         number: String,
         #[serde(rename = "type")]

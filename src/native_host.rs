@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// Changes along with the messages exchanged with the extension.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// Far above what a page of transactions needs.
 const MAX_MESSAGE_BYTES: u32 = 16 * 1024 * 1024;

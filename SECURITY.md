@@ -12,7 +12,7 @@ If you think someone used your session or your password, contact the bank first 
 
 - The bank's token or cookies leave the browser, or show up in any output, log or file.
 - Anyone but the user can query the bank through `bcol`, such as another user of the computer or a website.
-- The extension serves `bcol` when nobody ran `bcol login`, or requests anything other than accounts and transactions.
+- The extension serves `bcol` when nobody ran `bcol login`, or requests anything other than the user's products and transactions.
 - The MCP server reveals a full account number, or allows anything beyond checking accounts.
 
 ## What is out of scope

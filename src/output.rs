@@ -1,6 +1,6 @@
 //! Prints results as tables for people, or as JSON and CSV for other programs.
 
-use std::io::Write;
+use std::{io::Write, ops::Range};
 
 use clap::ValueEnum;
 use comfy_table::{
@@ -14,8 +14,11 @@ use serde_json::Value;
 use crate::{
     bank::Statement,
     error::{Error, Result},
-    model::{Account, Balance, Totals},
+    model::{Account, Amounts, Balance, Totals},
 };
+
+/// The fields of [`Amounts`], as columns.
+const AMOUNTS: [&str; 4] = ["available", "total", "owed", "owed_usd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
@@ -24,25 +27,30 @@ pub enum Format {
     Csv,
 }
 
-/// Prints every account with its full number.
+/// Prints every account with its number, which is only partial for credit cards.
 pub fn accounts(out: &mut impl Write, accounts: &[Account], format: Format) -> Result<()> {
     match format {
         Format::Json => json(out, &accounts),
         Format::Csv => {
-            let columns = ["number", "name", "kind", "currency", "available"];
-            csv(out, &columns, accounts)
+            let columns = ["number", "name", "kind", "currency"];
+            csv(out, &[&columns[..], &AMOUNTS].concat(), accounts)
         }
         Format::Table => {
-            let mut table = table(["Type", "Number", "Name", "Available balance"], 3);
+            let headers = ["Type", "Number", "Name", "Available", "Total", "Owed"];
+            let mut table = table(headers, 3..6);
             if accounts.iter().all(|account| account.name.is_none()) {
                 hide(&mut table, 2);
             }
+            hide_amounts(&mut table, accounts.iter().map(|a| &a.amounts), 4, 5);
             for account in accounts {
+                let [available, total, owed] = amounts(&account.amounts, &account.currency);
                 table.add_row([
                     Cell::new(account.kind.label()),
                     Cell::new(&account.number),
                     Cell::new(account.name.as_deref().unwrap_or_default()),
-                    Cell::new(money(account.available, &account.currency)),
+                    available,
+                    total,
+                    owed,
                 ]);
             }
             Ok(writeln!(out, "{table}")?)
@@ -55,15 +63,19 @@ pub fn balances(out: &mut impl Write, balances: &[Balance], format: Format) -> R
     match format {
         Format::Json => json(out, &balances),
         Format::Csv => {
-            let columns = ["account", "name", "kind", "currency", "available"];
-            csv(out, &columns, balances)
+            let columns = ["account", "name", "kind", "currency"];
+            csv(out, &[&columns[..], &AMOUNTS].concat(), balances)
         }
         Format::Table => {
-            let mut table = table(["Account", "Available balance"], 1);
+            let mut table = table(["Account", "Available", "Total", "Owed"], 1..4);
+            hide_amounts(&mut table, balances.iter().map(|b| &b.amounts), 2, 3);
             for balance in balances {
+                let [available, total, owed] = amounts(&balance.amounts, &balance.currency);
                 table.add_row([
                     Cell::new(format!("{} *{}", balance.kind.label(), balance.account)),
-                    Cell::new(money(balance.available, &balance.currency)),
+                    available,
+                    total,
+                    owed,
                 ]);
             }
             Ok(writeln!(out, "{table}")?)
@@ -92,7 +104,7 @@ pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) ->
             if transactions.is_empty() {
                 return Ok(writeln!(out, "No transactions.")?);
             }
-            let mut table = table(["Date", "Description", "Amount", "Reference"], 2);
+            let mut table = table(["Date", "Description", "Amount", "Reference"], 2..3);
             if transactions.iter().all(|t| t.reference.is_none()) {
                 hide(&mut table, 3);
             }
@@ -121,6 +133,42 @@ pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) ->
     }
 }
 
+/// The cells for what is available, the total and what is owed.
+fn amounts(amounts: &Amounts, currency: &str) -> [Cell; 3] {
+    let dollars = amounts.owed_usd.filter(|owed| !owed.is_zero());
+    [
+        vec![(amounts.available, currency)],
+        vec![(amounts.total, currency)],
+        vec![(amounts.owed, currency), (dollars, "USD")],
+    ]
+    .map(|amounts| {
+        let lines: Vec<_> = amounts
+            .into_iter()
+            .filter_map(|(amount, currency)| Some(money(amount?, currency)))
+            .collect();
+        Cell::new(lines.join("\n"))
+    })
+}
+
+/// Hides the columns that say nothing: the totals when everything is available,
+/// and the debts when there are no credit cards.
+fn hide_amounts<'a>(
+    table: &mut Table,
+    mut amounts: impl Iterator<Item = &'a Amounts> + Clone,
+    total: usize,
+    owed: usize,
+) {
+    if amounts
+        .clone()
+        .all(|a| a.total.is_none() || a.total == a.available)
+    {
+        hide(table, total);
+    }
+    if amounts.all(|a| a.owed.is_none() && a.owed_usd.is_none()) {
+        hide(table, owed);
+    }
+}
+
 /// Formats an amount as it is written in Colombia: `-$1.234.567,89`.
 pub fn money(amount: Decimal, currency: &str) -> String {
     let rounded = amount.round_dp(2);
@@ -141,14 +189,16 @@ pub fn money(amount: Decimal, currency: &str) -> String {
     format!("{sign}${grouped},{cents}{suffix}")
 }
 
-fn table<const N: usize>(headers: [&str; N], amount_column: usize) -> Table {
+fn table<const N: usize>(headers: [&str; N], amount_columns: Range<usize>) -> Table {
     let mut table = Table::new();
     table
         .load_style(UTF8_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_header(headers.map(|header| Cell::new(header).add_attribute(Attribute::Bold)));
-    if let Some(column) = table.column_mut(amount_column) {
-        column.set_cell_alignment(CellAlignment::Right);
+    for index in amount_columns {
+        if let Some(column) = table.column_mut(index) {
+            column.set_cell_alignment(CellAlignment::Right);
+        }
     }
     table
 }
@@ -203,8 +253,27 @@ mod tests {
             name: None,
             kind: AccountKind::Savings,
             currency: "COP".to_owned(),
-            available: dec!(1234567.89),
+            amounts: Amounts {
+                available: Some(dec!(1234567.89)),
+                total: Some(dec!(1234567.89)),
+                ..Amounts::default()
+            },
             bank_type: "CUENTA_DE_AHORRO".to_owned(),
+        }
+    }
+
+    fn card(owed: Decimal, owed_usd: Decimal) -> Account {
+        Account {
+            number: "*4321".to_owned(),
+            name: Some("VISA PRUEBA".to_owned()),
+            kind: AccountKind::CreditCard,
+            amounts: Amounts {
+                available: Some(dec!(3000000)),
+                total: None,
+                owed: Some(owed),
+                owed_usd: Some(owed_usd),
+            },
+            ..account()
         }
     }
 
@@ -258,6 +327,46 @@ mod tests {
             assert!(output.contains("1234"), "{output}");
             assert!(!output.contains("10000001234"), "{output}");
         }
+    }
+
+    #[test]
+    fn tables_leave_out_the_columns_that_say_nothing() {
+        let table = |list: &[Account]| {
+            let full = render(|out| accounts(out, list, Format::Table));
+            let short = render(|out| balances(out, &Balance::of(list), Format::Table));
+            for header in ["Total", "Owed"] {
+                assert_eq!(
+                    full.contains(header),
+                    short.contains(header),
+                    "{full}{short}"
+                );
+            }
+            full
+        };
+
+        let plain = table(&[account()]);
+        for header in ["Name", "Total", "Owed"] {
+            assert!(!plain.contains(header), "{plain}");
+        }
+
+        let mut held = account();
+        held.amounts.available = Some(dec!(0));
+        let held = table(&[held]);
+        assert!(
+            held.contains("Total") && held.contains("$1.234.567,89"),
+            "{held}"
+        );
+
+        let cards = table(&[account(), card(dec!(250000), dec!(0))]);
+        assert!(
+            cards.contains("$250.000,00") && !cards.contains("USD"),
+            "{cards}"
+        );
+        let abroad = table(&[card(dec!(0), dec!(12.5))]);
+        assert!(
+            abroad.contains("$0,00") && abroad.contains("$12,50 USD"),
+            "{abroad}"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@
   <a href="#licencia"><img src="https://img.shields.io/badge/licencia-MIT_o_Apache--2.0-2c2a29" alt="Licencia MIT o Apache 2.0"></a>
 </p>
 
-Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con [MCP](https://modelcontextprotocol.io), o directamente en la terminal con el comando `bcol`.
+Consulta tus cuentas, tarjetas de crédito y fondos de Bancolombia desde Claude u otro asistente compatible con [MCP](https://modelcontextprotocol.io), o directamente en la terminal con el comando `bcol`.
 
 - **Open source.** Puedes usarlo, revisar el código, modificarlo y aportar, con licencia [MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE).
 - **Tu clave no pasa por aquí.** Inicias sesión en la página del banco, con tu navegador de siempre.
@@ -21,12 +21,13 @@ Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con
 
 ```console
 $ bcol balance
-┌────────────────┬───────────────────┐
-│ Account        ┆ Available balance │
-╞════════════════╪═══════════════════╡
-│ Savings *1234  ┆     $4.825.350,75 │
-│ Checking *5678 ┆     $1.200.000,00 │
-└────────────────┴───────────────────┘
+┌───────────────────┬───────────────┬─────────────┐
+│ Account           ┆     Available ┆        Owed │
+╞═══════════════════╪═══════════════╪═════════════╡
+│ Savings *1234     ┆ $4.825.350,75 ┆             │
+│ Credit card *4321 ┆ $7.650.000,00 ┆ $350.000,00 │
+│ Investment *9876  ┆ $1.500.000,50 ┆             │
+└───────────────────┴───────────────┴─────────────┘
 
 $ bcol transactions 1234 --from 2026-12-01 --to 2026-12-28
 Savings *1234, 2026-12-01 to 2026-12-28
@@ -114,14 +115,14 @@ claude mcp add --scope user bancolombia -- bcol mcp
 
 Inicia sesión con `bcol login` y pregunta, por ejemplo:
 
-- «¿Cuánto tengo disponible en mis cuentas?»
+- «¿Cuánto tengo disponible y cuánto debo en mis tarjetas?»
 - «¿En qué se me fue la plata este mes?»
 - «Compara mis gastos de octubre y noviembre».
 
 | Herramienta | Qué hace |
 |---|---|
-| `get_accounts` | Lista las cuentas con su saldo disponible y menciona tus demás productos |
-| `get_transactions` | Lista los movimientos de una cuenta entre dos fechas, con totales |
+| `get_accounts` | Lista tus cuentas, tarjetas y fondos con sus saldos y deudas |
+| `get_transactions` | Lista los movimientos de una cuenta de ahorros o corriente entre dos fechas, con totales |
 | `session_status` | Indica si tu navegador está conectado, sin consultar al banco |
 
 ## Uso en la terminal
@@ -129,9 +130,9 @@ Inicia sesión con `bcol login` y pregunta, por ejemplo:
 | Comando | Qué hace |
 |---|---|
 | `bcol login` | Inicia sesión con tu navegador |
-| `bcol balance` | Muestra los saldos sin revelar los números de cuenta |
-| `bcol accounts` | Lista las cuentas con su número completo y saldo |
-| `bcol transactions <cuenta>` | Lista los movimientos de los últimos 30 días |
+| `bcol balance` | Muestra los saldos y deudas sin revelar los números de cuenta |
+| `bcol accounts` | Lista las cuentas, tarjetas y fondos con su número, saldo y deuda |
+| `bcol transactions <cuenta>` | Lista los movimientos de los últimos 30 días de una cuenta de ahorros o corriente |
 | `bcol status` | Muestra si tu navegador está conectado |
 | `bcol logout` | Desconecta tu navegador |
 | `bcol extension remove` | Borra la extensión de este equipo |
@@ -148,10 +149,10 @@ El banco solo entrega los movimientos de los últimos 4 meses, aproximadamente.
 
 ```sh
 bcol transactions 1234 --format csv > movimientos.csv
-bcol balance --format json | jq 'map(.available) | add'
+bcol balance --format json | jq 'map(.owed) | add'   # cuánto debes en tus tarjetas
 ```
 
-Un valor positivo es plata que entró, y uno negativo, plata que salió.
+En los movimientos, un valor positivo es plata que entró, y uno negativo, plata que salió. En una tarjeta de crédito, `Available` es el cupo disponible y `Owed` es la deuda a la fecha.
 
 | Código de salida | Significado |
 |---|---|
@@ -181,7 +182,7 @@ sequenceDiagram
 
 En las pruebas, el banco rechazó las consultas hechas por fuera de su página, así que `bcol` no lo contacta directamente. Cuando ya entraste, la extensión observa las peticiones con las que la página carga tus productos y hace las de `bcol` de la misma forma, desde esa pestaña. Para el banco, son una consulta más de su página.
 
-La extensión solo sabe hacer dos consultas: tus cuentas y los movimientos de una de ellas. No atiende a `bcol` si no ejecutaste `bcol login`, y no automatiza el ingreso: las verificaciones del banco las haces tú.
+La extensión solo sabe pedir las listas de tus cuentas, tarjetas y fondos, y los movimientos de una cuenta. No atiende a `bcol` si no ejecutaste `bcol login`, y no automatiza el ingreso: las verificaciones del banco las haces tú.
 
 ## Seguridad y privacidad
 
@@ -201,7 +202,8 @@ Es una versión **alfa**. Esto es lo que se ha comprobado:
 | Ingreso, consultas y servidor MCP contra un banco simulado | Probado en macOS, con Edge y Chromium |
 | Cuenta de ahorros real | Funcionan el ingreso, el saldo y los movimientos, en macOS con Edge |
 | Cuenta corriente real | Experimental: falta probarla |
-| Otros productos, como tarjetas de crédito | Solo se mencionan: en la prueba, el banco los listó sin saldo |
+| Tarjetas de crédito reales | Se listan con su cupo disponible y su deuda, en macOS con Edge. Todavía no muestra sus movimientos |
+| Fondos de inversión reales | Experimental: el banco todavía rechaza la consulta de su saldo |
 | Linux y Windows | Solo pruebas automáticas, sin navegador |
 
 Compara siempre los resultados con la página o la app del banco. Si algo no coincide, [cuéntalo en un issue](https://github.com/jruedaq/bancolombia-mcp/issues).

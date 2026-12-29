@@ -129,8 +129,28 @@ impl Drop for Browser {
 }
 
 fn bank(question: &Value) -> Response {
-    let data = if question["query"] == "accounts" {
-        json!({"accounts": [
+    let data = match question["query"].as_str() {
+        Some("accounts") => accounts(),
+        Some("cards") => json!({"cards": [{
+            "customName": null,
+            "description": "VISA DE PRUEBA",
+            "customerCard": {
+                "number": {"enc": "fake+secret==", "masked": "************4321"},
+                "balance": [
+                    {"description": "SALDO_DISPONIBLE", "currency": "COP", "amount": 3_000_000},
+                    {"description": "DEUDA_A_LA_FECHA", "currency": "COP", "amount": 250_000.5},
+                    {"description": "DEUDA_A_LA_FECHA", "currency": "USD", "amount": 12.5},
+                ],
+            },
+        }]}),
+        _ => transactions(question),
+    };
+    (200, json!({"data": data}))
+}
+
+fn accounts() -> Value {
+    json!({
+        "accounts": [
             {
                 "type": "CUENTA_DE_AHORRO",
                 "number": SAVINGS,
@@ -147,39 +167,42 @@ fn bank(question: &Value) -> Response {
                 "currency": "COP",
                 "balances": {"available": 50_000},
             },
-        ], "products": [
-            {"products": [{"type": "TARJETA", "description": "Personal Visa"}]},
-        ]})
-    } else {
-        let movement = |date: &str, description: &str, amount: f64| {
-            let kind = if amount < 0.0 { "CREDITO" } else { "DEBITO" };
-            json!({
-                "transactionDate": date,
-                "description": description,
-                "amount": amount,
-                "type": kind,
-                "reference1": null,
-            })
-        };
-        let transactions = match question["page"].as_u64().unwrap() {
-            1 => json!([
-                {
-                    "transactionDate": "2026/01/31",
-                    "description": "PAGO DE NOMINA",
-                    "amount": 3_000_000,
-                    "type": "DEBITO",
-                    "reference1": PHONE,
-                },
-                movement("2026/01/15", "COMPRA EN CAFE", -12_500.5),
-                movement("2026/01/14", "COMPRA EN LIBRERIA", -40_000.0),
-                movement("2026/01/10", "PAGO DE SERVICIOS", -85_000.0),
-                movement("2026/01/02", "ABONO INTERESES", 150.5),
-            ]),
-            _ => json!([movement("2026/01/01", "RETIRO EN CAJERO", -200_000.0)]),
-        };
-        json!({"transactions": transactions})
+        ],
+        "products": [{"products": [
+            {"type": "TARJETA", "description": "Personal Visa"},
+            {"type": "OTRO", "description": "Producto nuevo"},
+        ]}],
+    })
+}
+
+fn transactions(question: &Value) -> Value {
+    let movement = |date: &str, description: &str, amount: f64| {
+        let kind = if amount < 0.0 { "CREDITO" } else { "DEBITO" };
+        json!({
+            "transactionDate": date,
+            "description": description,
+            "amount": amount,
+            "type": kind,
+            "reference1": null,
+        })
     };
-    (200, json!({"data": data}))
+    let transactions = match question["page"].as_u64().unwrap() {
+        1 => json!([
+            {
+                "transactionDate": "2026/01/31",
+                "description": "PAGO DE NOMINA",
+                "amount": 3_000_000,
+                "type": "DEBITO",
+                "reference1": PHONE,
+            },
+            movement("2026/01/15", "COMPRA EN CAFE", -12_500.5),
+            movement("2026/01/14", "COMPRA EN LIBRERIA", -40_000.0),
+            movement("2026/01/10", "PAGO DE SERVICIOS", -85_000.0),
+            movement("2026/01/02", "ABONO INTERESES", 150.5),
+        ]),
+        _ => json!([movement("2026/01/01", "RETIRO EN CAJERO", -200_000.0)]),
+    };
+    json!({"transactions": transactions})
 }
 
 #[cfg_attr(windows, ignore = "writes to the real registry")]
@@ -335,17 +358,23 @@ fn lists_accounts_in_every_format() {
         .bcol(&["accounts"])
         .assert()
         .success()
-        .stdout(contains(SAVINGS).and(contains("$1.234.567,89")));
+        .stdout(contains(SAVINGS).and(contains("$1.234.567,89")))
+        .stdout(
+            contains("*4321")
+                .and(contains("$250.000,50"))
+                .and(contains("$12,50 USD")),
+        );
     computer
         .bcol(&["accounts", "--format", "csv"])
         .assert()
         .success()
         .stdout(
-            "number,name,kind,currency,available\n\
-             10000001234,Viajes,savings,COP,1234567.89\n\
-             20000005678,,checking,COP,50000\n",
+            "number,name,kind,currency,available,total,owed,owed_usd\n\
+             10000001234,Viajes,savings,COP,1234567.89,,,\n\
+             20000005678,,checking,COP,50000,,,\n\
+             *4321,VISA DE PRUEBA,credit_card,COP,3000000,,250000.5,12.5\n",
         )
-        .stderr(contains("without a balance: Personal Visa."));
+        .stderr(contains("your other products: Producto nuevo."));
     let output = computer
         .bcol(&["balance", "--format", "json"])
         .output()
@@ -359,6 +388,9 @@ fn lists_accounts_in_every_format() {
                 "kind": "savings",
                 "currency": "COP",
                 "available": 1_234_567.89,
+                "total": null,
+                "owed": null,
+                "owed_usd": null,
             },
             {
                 "account": "5678",
@@ -366,6 +398,19 @@ fn lists_accounts_in_every_format() {
                 "kind": "checking",
                 "currency": "COP",
                 "available": 50_000,
+                "total": null,
+                "owed": null,
+                "owed_usd": null,
+            },
+            {
+                "account": "4321",
+                "name": "VISA DE PRUEBA",
+                "kind": "credit_card",
+                "currency": "COP",
+                "available": 3_000_000,
+                "total": null,
+                "owed": 250_000.5,
+                "owed_usd": 12.5,
             },
         ])
     );
@@ -512,8 +557,11 @@ fn serves_read_only_tools_over_mcp() {
     let first = &accounts["structuredContent"]["accounts"][0];
     assert_eq!(first["account"], "1234");
     assert_eq!(first["available"], json!(1_234_567.89));
+    let card = &accounts["structuredContent"]["accounts"][2];
+    assert_eq!(card["kind"], "credit_card");
+    assert_eq!(card["owed"], json!(250_000.5));
     let others = &accounts["structuredContent"]["other_products"];
-    assert_eq!(*others, json!(["Personal Visa"]));
+    assert_eq!(*others, json!(["Producto nuevo"]));
 
     let statement = assistant.call(
         "get_transactions",

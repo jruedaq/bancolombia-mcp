@@ -60,6 +60,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             describe_transactions(&client, number, kind).await;
         }
     }
+
+    for (name, query) in [("cards", Query::Cards), ("funds", Query::Funds)] {
+        println!("\n== {name} ==");
+        match client.query::<Value>(query).await {
+            Ok(answer) => println!("{}", shape(&answer, 0)),
+            Err(error) => println!("{}", describe_error(&error)),
+        }
+    }
     Ok(())
 }
 

@@ -12,21 +12,36 @@
 const NATIVE_HOST = "io.github.jruedaq.bcol";
 
 /** Changes along with the messages exchanged with `bcol`. */
-const PROTOCOL = 2;
+const PROTOCOL = 3;
 
 /** The bank ends idle sessions sooner than this. */
 const IDLE_LIMIT_MS = 10 * 60 * 1000;
 
-const DEPOSITS =
-  "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters/ch-ms-deposits";
-const CUSTOMER_DATA = { urls: [`${DEPOSITS}/*`] };
+const API = "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters";
+const DEPOSITS = "/ch-ms-deposits";
+const CARDS = "/ch-ms-transactional-creditcard-consult";
+const FUNDS = "/ds-ms-funds";
+const CUSTOMER_DATA = { urls: [DEPOSITS, CARDS, FUNDS].map((service) => `${API}${service}/*`) };
+
+/** The bank's code for the company that manages the funds. */
+const FUND_MANAGER = "00530";
 
 /** All that `bcol` can ask the bank for: method, path and body. */
 const REQUESTS = {
-  accounts: () => ["GET", "/hybrid/accounts/customization/consolidated-balance"],
+  accounts: () => ["GET", `${DEPOSITS}/hybrid/accounts/customization/consolidated-balance`],
+  cards: () => [
+    "POST",
+    `${CARDS}/credit-card/list-cards`,
+    { data: { pagination: { pageSize: 20, lastCard: "" } } },
+  ],
+  funds: () => [
+    "POST",
+    `${FUNDS}/information/customization/funds?pageNumber=1&pageSize=100`,
+    { entityId: FUND_MANAGER },
+  ],
   transactions: ({ number, type, from, to, page }) => [
     "POST",
-    "/account/transactions",
+    `${DEPOSITS}/account/transactions`,
     {
       account: { number, type },
       pagination: { key: page },
@@ -162,7 +177,7 @@ async function ask({ query, ...details }) {
   if (!Object.hasOwn(REQUESTS, query)) return { failure: `unknown query: ${query}` };
 
   const [method, path, body] = REQUESTS[query](details);
-  const url = DEPOSITS + path;
+  const url = API + path;
   const init = { method, credentials, headers: { ...headers } };
   for (const [name, renew] of Object.entries(FRESH_HEADERS)) {
     if (name in headers) init.headers[name] = renew();

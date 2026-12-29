@@ -9,9 +9,11 @@ import { createContext, runInContext, runInNewContext } from "node:vm";
 const read = (name) => readFileSync(new URL(`../extension/${name}`, import.meta.url), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
 
-const API =
-  "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters/ch-ms-deposits";
-const ACCOUNTS = `${API}/hybrid/accounts/customization/consolidated-balance`;
+const API = "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters";
+const DEPOSITS = `${API}/ch-ms-deposits`;
+const CARDS = `${API}/ch-ms-transactional-creditcard-consult`;
+const FUNDS = `${API}/ds-ms-funds`;
+const ACCOUNTS = `${DEPOSITS}/hybrid/accounts/customization/consolidated-balance`;
 const HEADERS = [
   { name: "Accept", value: "application/json" },
   { name: "Authorization", value: "Bearer fake-token" },
@@ -137,7 +139,7 @@ test("connects once when the bank accepts a request", () => {
 
   assert.equal(browser.ports.length, 1);
   assert.equal(browser.ports[0].host, "io.github.jruedaq.bcol");
-  assert.deepEqual(browser.ports[0].sent, [{ protocol: 2 }]);
+  assert.deepEqual(browser.ports[0].sent, [{ protocol: 3 }]);
   assert.equal(browser.badge, "");
   browser.ports[0].receive({ status: "connected" });
   assert.equal(browser.badge, "✓");
@@ -163,7 +165,7 @@ test("forgets the session when nobody ran bcol login", async () => {
 
   assert.equal(port.open, false);
   assert.equal(browser.badge, "");
-  assert.deepEqual(port.sent, [{ protocol: 2 }]);
+  assert.deepEqual(port.sent, [{ protocol: 3 }]);
   assert.equal(browser.requests.length, 0);
   browser.request();
   assert.equal(browser.ports.length, 2);
@@ -212,13 +214,35 @@ test("asks for the transactions of one account", async () => {
   });
 
   const [{ url, method, headers, body }] = browser.requests;
-  assert.deepEqual([url, method], [`${API}/account/transactions`, "POST"]);
+  assert.deepEqual([url, method], [`${DEPOSITS}/account/transactions`, "POST"]);
   assert.equal(headers["content-type"], "application/json");
   assert.deepEqual(JSON.parse(body), {
     account: { number: "10000001234", type: "CUENTA_DE_AHORRO" },
     pagination: { key: 2 },
     filter: { dateFrom: "2026/01/01", dateTo: "2026/01/31", description: "" },
   });
+});
+
+test("asks for the credit cards and the funds", async () => {
+  const browser = new Browser();
+  const port = browser.login();
+
+  await ask(port, { query: "cards" });
+  await ask(port, { query: "funds" });
+
+  const requests = browser.requests.map(({ url, method, body }) => [method, url, JSON.parse(body)]);
+  assert.deepEqual(requests, [
+    [
+      "POST",
+      `${CARDS}/credit-card/list-cards`,
+      { data: { pagination: { pageSize: 20, lastCard: "" } } },
+    ],
+    [
+      "POST",
+      `${FUNDS}/information/customization/funds?pageNumber=1&pageSize=100`,
+      { entityId: "00530" },
+    ],
+  ]);
 });
 
 test("makes no other request", async () => {
@@ -340,5 +364,6 @@ test("asks for no more access than it needs", () => {
   assert.deepEqual(manifest.permissions, ["nativeMessaging", "scripting", "webRequest"]);
   assert.deepEqual(manifest.host_permissions, ["https://*.apps.bancolombia.com/*"]);
   assert.equal(manifest.content_scripts, undefined);
-  assert.deepEqual([...new Set(new Browser().filters)], [`${API}/*`]);
+  const services = [DEPOSITS, CARDS, FUNDS].map((service) => `${service}/*`);
+  assert.deepEqual([...new Set(new Browser().filters)], services);
 });
