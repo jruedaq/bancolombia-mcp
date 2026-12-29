@@ -1,0 +1,319 @@
+//! Prints results as tables for people, or as JSON and CSV for other programs.
+
+use std::io::Write;
+
+use clap::ValueEnum;
+use comfy_table::{
+    Attribute, Cell, CellAlignment, Color, ColumnConstraint, ContentArrangement, Table,
+    presets::UTF8_FULL_CONDENSED,
+};
+use rust_decimal::Decimal;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{
+    bank::Statement,
+    error::{Error, Result},
+    model::{Account, Balance, Totals},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    #[value(name = "tabla", alias = "table")]
+    Table,
+    Json,
+    Csv,
+}
+
+/// Prints every account with its full number.
+pub fn accounts(out: &mut impl Write, accounts: &[Account], format: Format) -> Result<()> {
+    match format {
+        Format::Json => json(out, &accounts),
+        Format::Csv => {
+            let columns = ["number", "name", "kind", "currency", "available"];
+            csv(out, &columns, accounts)
+        }
+        Format::Table => {
+            let mut table = table(["Tipo", "Número", "Nombre", "Saldo disponible"], 3);
+            for account in accounts {
+                table.add_row([
+                    Cell::new(account.kind.label()),
+                    Cell::new(&account.number),
+                    Cell::new(&account.name),
+                    Cell::new(money(account.available, &account.currency)),
+                ]);
+            }
+            Ok(writeln!(out, "{table}")?)
+        }
+    }
+}
+
+/// Prints how much there is in each account, without its full number.
+pub fn balances(out: &mut impl Write, balances: &[Balance], format: Format) -> Result<()> {
+    match format {
+        Format::Json => json(out, &balances),
+        Format::Csv => {
+            let columns = ["account", "name", "kind", "currency", "available"];
+            csv(out, &columns, balances)
+        }
+        Format::Table => {
+            let mut table = table(["Cuenta", "Saldo disponible"], 1);
+            for balance in balances {
+                table.add_row([
+                    Cell::new(format!("{} *{}", balance.kind.label(), balance.account)),
+                    Cell::new(money(balance.available, &balance.currency)),
+                ]);
+            }
+            Ok(writeln!(out, "{table}")?)
+        }
+    }
+}
+
+pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) -> Result<()> {
+    let transactions = &statement.transactions;
+    match format {
+        Format::Json => json(out, transactions),
+        Format::Csv => {
+            let columns = ["date", "description", "amount", "reference"];
+            csv(out, &columns, transactions)
+        }
+        Format::Table => {
+            let account = &statement.account;
+            writeln!(
+                out,
+                "{} {}, del {} al {}",
+                account.kind.label(),
+                account.masked_number(),
+                statement.period.from,
+                statement.period.to,
+            )?;
+            if transactions.is_empty() {
+                return Ok(writeln!(out, "No hay movimientos.")?);
+            }
+            let mut table = table(["Fecha", "Descripción", "Valor", "Referencia"], 2);
+            for transaction in transactions {
+                let color = if transaction.amount.is_sign_negative() {
+                    Color::Red
+                } else {
+                    Color::Green
+                };
+                table.add_row([
+                    Cell::new(transaction.date),
+                    Cell::new(&transaction.description),
+                    Cell::new(money(transaction.amount, &account.currency)).fg(color),
+                    Cell::new(transaction.reference.as_deref().unwrap_or_default()),
+                ]);
+            }
+            if transactions.iter().all(|t| t.reference.is_none())
+                && let Some(references) = table.column_mut(3)
+            {
+                references.set_constraint(ColumnConstraint::Hidden);
+            }
+            let totals = Totals::of(transactions);
+            Ok(writeln!(
+                out,
+                "{table}\nEntró {}   Salió {}   Neto {}",
+                money(totals.money_in, &account.currency),
+                money(totals.money_out, &account.currency),
+                money(totals.net, &account.currency),
+            )?)
+        }
+    }
+}
+
+/// Formats an amount as it is written in Colombia: `-$1.234.567,89`.
+pub fn money(amount: Decimal, currency: &str) -> String {
+    let rounded = amount.round_dp(2);
+    let text = format!("{:.2}", rounded.abs());
+    let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
+    let mut grouped = String::new();
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(digit);
+    }
+    let sign = if rounded < Decimal::ZERO { "-" } else { "" };
+    let suffix = match currency {
+        "COP" => String::new(),
+        other => format!(" {other}"),
+    };
+    format!("{sign}${grouped},{cents}{suffix}")
+}
+
+fn table<const N: usize>(headers: [&str; N], amount_column: usize) -> Table {
+    let mut table = Table::new();
+    table
+        .load_style(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(headers.map(|header| Cell::new(header).add_attribute(Attribute::Bold)));
+    if let Some(column) = table.column_mut(amount_column) {
+        column.set_cell_alignment(CellAlignment::Right);
+    }
+    table
+}
+
+fn json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer_pretty(&mut *out, value).map_err(|error| Error::Output(error.into()))?;
+    Ok(writeln!(out)?)
+}
+
+/// Writes one row per item, with the given fields as columns.
+fn csv(out: &mut impl Write, columns: &[&str], items: &[impl Serialize]) -> Result<()> {
+    let failed = |error: csv::Error| Error::Output(error.into());
+    let mut writer = csv::Writer::from_writer(out);
+    writer.write_record(columns).map_err(failed)?;
+    for item in items {
+        let item = serde_json::to_value(item).map_err(|error| Error::Output(error.into()))?;
+        let row = columns.iter().map(|column| csv_field(&item[column]));
+        writer.write_record(row).map_err(failed)?;
+    }
+    Ok(writer.flush()?)
+}
+
+fn csv_field(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        // A spreadsheet would run this text as a formula, and other people
+        // choose what goes in the description of a transfer.
+        Value::String(text) if text.starts_with(['=', '+', '-', '@']) => format!("'{text}"),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+    use rust_decimal::dec;
+    use serde_json::json;
+
+    use super::*;
+    use crate::model::{AccountKind, Period, Transaction};
+
+    fn account() -> Account {
+        Account {
+            number: "10000001234".to_owned(),
+            name: "Cuenta de ahorros".to_owned(),
+            kind: AccountKind::Savings,
+            currency: "COP".to_owned(),
+            available: dec!(1234567.89),
+            bank_type: "CUENTA_DE_AHORRO".to_owned(),
+        }
+    }
+
+    fn sample(transactions: Vec<Transaction>) -> Statement {
+        Statement {
+            account: account(),
+            period: Period {
+                from: date(2026, 1, 1),
+                to: date(2026, 1, 31),
+            },
+            transactions,
+        }
+    }
+
+    fn movement(description: &str, amount: Decimal) -> Transaction {
+        Transaction {
+            date: date(2026, 1, 5),
+            description: description.to_owned(),
+            amount,
+            reference: None,
+        }
+    }
+
+    fn render(print: impl FnOnce(&mut Vec<u8>) -> Result<()>) -> String {
+        let mut out = Vec::new();
+        print(&mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn writes_money_as_in_colombia() {
+        let cases = [
+            (dec!(0), "$0,00"),
+            (dec!(-0.001), "$0,00"),
+            (dec!(999.9), "$999,90"),
+            (dec!(1000), "$1.000,00"),
+            (dec!(-1234567.891), "-$1.234.567,89"),
+        ];
+        for (amount, expected) in cases {
+            assert_eq!(money(amount, "COP"), expected);
+        }
+        assert_eq!(money(dec!(1500.5), "USD"), "$1.500,50 USD");
+    }
+
+    #[test]
+    fn balances_hide_the_account_number_in_every_format() {
+        let balances_ = Balance::of(&[account()]);
+        for format in [Format::Table, Format::Json, Format::Csv] {
+            let output = render(|out| balances(out, &balances_, format));
+            assert!(output.contains("1234"), "{output}");
+            assert!(!output.contains("10000001234"), "{output}");
+        }
+    }
+
+    #[test]
+    fn json_is_ready_for_other_programs() {
+        let statement_ = sample(vec![movement("COMPRA", dec!(-45900.50))]);
+
+        let output = render(|out| statement(out, &statement_, Format::Json));
+
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!([{
+                "date": "2026-01-05",
+                "description": "COMPRA",
+                "amount": -45900.5,
+                "reference": null,
+            }])
+        );
+    }
+
+    #[test]
+    fn csv_quotes_text_and_disarms_formulas() {
+        let statement_ = sample(vec![
+            movement("Almuerzo, café", dec!(-25000)),
+            movement("=HYPERLINK(\"x\")", dec!(10)),
+        ]);
+
+        let output = render(|out| statement(out, &statement_, Format::Csv));
+
+        assert_eq!(
+            output,
+            "date,description,amount,reference\n\
+             2026-01-05,\"Almuerzo, café\",-25000,\n\
+             2026-01-05,\"'=HYPERLINK(\"\"x\"\")\",10,\n"
+        );
+    }
+
+    #[test]
+    fn tables_show_totals() {
+        let statement_ = sample(vec![
+            movement("PAGO NOMINA", dec!(3000000)),
+            movement("COMPRA", dec!(-45900.50)),
+        ]);
+
+        let output = render(|out| statement(out, &statement_, Format::Table));
+
+        assert!(output.starts_with("Ahorros *1234, del 2026-01-01 al 2026-01-31\n"));
+        assert!(output.contains("-$45.900,50"), "{output}");
+        assert!(!output.contains("Referencia"), "{output}");
+        assert!(
+            output.contains("Entró $3.000.000,00   Salió $45.900,50   Neto $2.954.099,50"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn empty_results_are_explained_in_tables_and_valid_in_json() {
+        let empty = sample(Vec::new());
+
+        assert_eq!(
+            render(|out| statement(out, &empty, Format::Table)),
+            "Ahorros *1234, del 2026-01-01 al 2026-01-31\nNo hay movimientos.\n"
+        );
+        assert_eq!(render(|out| statement(out, &empty, Format::Json)), "[]\n");
+        assert_eq!(render(|out| accounts(out, &[], Format::Json)), "[]\n");
+    }
+}

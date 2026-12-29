@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "bcol: conexión con Bancolombia (no oficial)",
+  "short_name": "bcol",
+  "description": "Entrega tu sesión de Bancolombia al comando bcol de este equipo, solo cuando tú lo pides. Proyecto no oficial.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2CrKosZAn+slivdM5l1pKvRPl6f2CdxOtuacbvx9fL1lCR3307szmFLAJG8KwHh3ULpCG4bey8NaREbI24TOpxvsEpH3E7iyPNP0GyfYR/R/1+G5DRfH1qC5vvP6NSR7hC5qm1E2yRd6/u8A+ZFCRe+KITm5RpYMvRLKHismtE4X+G+/Go847GS2mUJPMhzCApxu74mKU39/8+VdyNRBSXj9ghrsxR+awKHCwG/++PpcxK2/Dzwi+S7SUc6KhXrgujELhDUVVrKDClf9nxItcMD4hrZQSDZ4q4BkNe4GJfi7VXNoAH7bL4M7YApLWZeS2NB5fWADbw5IeSKWUDG3VwIDAQAB",
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "action": {
+    "default_title": "bcol: ejecuta «bcol ingresar» y entra a tu banco"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["nativeMessaging", "webRequest"],
+  "host_permissions": ["https://*.apps.bancolombia.com/*"]
+}

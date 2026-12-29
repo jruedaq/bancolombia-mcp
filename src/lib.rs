@@ -1,0 +1,19 @@
+//! Unofficial, read-only access to Bancolombia's personal online banking.
+//!
+//! This library backs the `bcol` command. Its API follows the needs of that
+//! command and may change in any release.
+
+pub mod bank;
+pub mod browser;
+pub mod cli;
+pub mod client;
+pub mod error;
+pub mod extension;
+pub mod login;
+pub mod mcp;
+pub mod model;
+pub mod native_host;
+pub mod output;
+pub mod paths;
+pub mod session;
+pub mod usage;
