@@ -279,16 +279,18 @@ fn the_session_ends_with_the_browser() {
 /// Uses stand-ins for the programs of the desktop, to leave the real one alone.
 #[cfg(unix)]
 #[test]
-fn copies_the_path_of_the_extension() {
+fn installing_the_extension_opens_the_browser_and_copies_the_path() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let computer = Computer::new();
     let programs = computer.home.path().join("programs");
     fs::create_dir(&programs).unwrap();
+    let record = r#"echo "$*" >> "$BCOL_TEST_HOME/opened""#;
     let copy = r#"cat > "$BCOL_TEST_HOME/copied""#;
     for (name, script) in [
-        ("open", "exit"),
-        ("xdg-open", "exit"),
+        ("open", record),
+        ("xdg-open", record),
+        ("microsoft-edge-stable", record),
         ("pbcopy", copy),
         ("wl-copy", copy),
     ] {
@@ -306,9 +308,15 @@ fn copies_the_path_of_the_extension() {
         .success()
         .stdout(contains("its path is on your clipboard"));
 
-    let copied = fs::read_to_string(computer.home.path().join("copied")).unwrap();
+    let read = |name| fs::read_to_string(computer.home.path().join(name)).unwrap();
     let extension = Paths::under(computer.home.path()).extension_dir();
-    assert_eq!(copied, extension.to_str().unwrap());
+    assert_eq!(read("copied"), extension.to_str().unwrap());
+    // On Linux, `bcol` does not wait for the browser.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !read("opened").contains("edge://extensions") {
+        assert!(Instant::now() < deadline, "opened only: {}", read("opened"));
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

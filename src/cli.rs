@@ -216,7 +216,7 @@ fn install_extension(paths: &Paths, browser: Option<Browser>, args: &OpenArgs) -
         "The extension is in this folder{copied}:\n\
          {dir}\n\n\
          Load it in {name}. You only need to do this once:\n\
-         1. Open {page}\n\
+         1. Go to {page}\n\
          2. Turn on developer mode.\n\
          3. Choose \"Load unpacked\" and select the folder.{hint}\n\
          If bcol is already on that page, reload it there instead.\n\n\
@@ -239,8 +239,10 @@ fn install_extension(paths: &Paths, browser: Option<Browser>, args: &OpenArgs) -
         println!("\nTo use another browser: `bcol extension install --browser <BROWSER>`.");
     }
     if !args.no_open {
-        // Only a convenience: the instructions already include the path.
+        // Only a convenience: the instructions already say what to open. The
+        // browser goes last to stay in front.
         let _ = browser::reveal(&dir);
+        let _ = browser.open(browser.extensions_page());
     }
     Ok(())
 }

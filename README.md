@@ -72,7 +72,7 @@ cargo install --git https://github.com/jruedaq/bancolombia-mcp
 bcol extension install
 ```
 
-El comando prepara una extensión, copia su ruta al portapapeles y te muestra cómo cargarla. Si tu navegador está en español, el botón «Load unpacked» dice «Cargar extensión sin empaquetar» o «Cargar descomprimida».
+El comando prepara una extensión, abre tu navegador, copia al portapapeles la ruta que debes cargar y te muestra los pasos. Si tu navegador está en español, el botón «Load unpacked» dice «Cargar extensión sin empaquetar» o «Cargar descomprimida».
 
 Si no la quieres en el primer navegador que encuentre, elige otro con `--browser edge`, `chrome`, `brave` o `chromium`.
 
