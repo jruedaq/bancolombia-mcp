@@ -20,16 +20,19 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
 
 use crate::{
     client::{ANSWER_TIMEOUT, Action, Answer, Query, Request},
+    credentials::{Credentials, Keychain},
     error::Result,
     extension,
+    paths::Paths,
     session::{Session, SessionStore},
 };
 
 /// Changes along with the messages exchanged with the extension.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// Far above what a page of transactions needs.
 const MAX_MESSAGE_BYTES: u32 = 16 * 1024 * 1024;
@@ -47,6 +50,19 @@ const FORGET_QUESTION_AFTER: Duration = ANSWER_TIMEOUT.saturating_mul(2);
 #[derive(Deserialize)]
 struct Hello {
     protocol: Option<u32>,
+    #[serde(default)]
+    purpose: Purpose,
+}
+
+/// Why the extension started this process.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Purpose {
+    /// The customer has logged in, so commands can query the bank.
+    #[default]
+    Connect,
+    /// The login page is waiting for a username and a password.
+    Login,
 }
 
 /// What the extension must know about the session.
@@ -54,7 +70,8 @@ struct Hello {
 #[serde(tag = "status", rename_all = "lowercase")]
 enum Notice {
     Connected,
-    /// Nobody ran `bcol login`, so the extension must forget the session.
+    /// Nobody ran `bcol login`, so the extension must forget the session. Or
+    /// there is no password to fill in, so the customer has to type it.
     Ignored,
     /// Someone ran `bcol logout`, or the bank ended the session.
     Closed,
@@ -90,16 +107,24 @@ pub fn caller(mut args: impl Iterator<Item = OsString>) -> Option<String> {
     origin.starts_with("chrome-extension://").then_some(origin)
 }
 
-/// Serves commands until the browser closes `input`, as long as someone is
-/// waiting for a login.
+/// Helps the extension with the login that someone is waiting for, and then
+/// serves commands until the browser closes `input`.
 pub fn run(
     caller: &str,
     input: &mut impl Read,
     mut output: impl Write + Send + 'static,
-    store: Result<SessionStore>,
+    paths: Result<Paths>,
 ) -> Result<()> {
-    let (store, listener, session) = match admit(caller, input, store) {
-        Ok(admitted) => admitted,
+    let (store, listener, session) = match admit(caller, input, paths) {
+        Ok(Admission::Commands(store, listener, session)) => (store, listener, session),
+        Ok(Admission::Password(credentials)) => {
+            let message = json!({
+                "status": "approved",
+                "username": credentials.username(),
+                "password": credentials.password(),
+            });
+            return Ok(write_message(&mut output, &message)?);
+        }
         Err(refusal) => return Ok(write_message(&mut output, &refusal)?),
     };
     let bridge = Arc::new(Bridge {
@@ -134,18 +159,21 @@ pub fn run(
     store.forget(&session)
 }
 
-/// Decides whether to serve the extension, and lets the commands know how to
-/// find this process.
-fn admit(
-    caller: &str,
-    input: &mut impl Read,
-    store: Result<SessionStore>,
-) -> Result<(SessionStore, TcpListener, Session), Notice> {
+/// What the extension gets.
+enum Admission {
+    /// The questions of the commands, which reach this process through a port.
+    Commands(SessionStore, TcpListener, Session),
+    Password(Credentials),
+}
+
+/// Decides whether to help the extension.
+fn admit(caller: &str, input: &mut impl Read, paths: Result<Paths>) -> Result<Admission, Notice> {
     if caller != extension::origin() {
         return Err("unknown extension".into());
     }
     let hello: Hello = read_message(input).map_err(|_| "invalid message")?;
-    let store = store?;
+    let paths = paths?;
+    let store = SessionStore::open(&paths);
     if !store.is_expecting_login()? {
         return Err(Notice::Ignored);
     }
@@ -153,10 +181,29 @@ fn admit(
         store.report_outdated_extension()?;
         return Err("this extension is out of date; reload it".into());
     }
+    if hello.purpose == Purpose::Login {
+        return take_password(&store, &Keychain::open(&paths)).map(Admission::Password);
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let session = Session::new(listener.local_addr()?.port());
+    store.trust_password()?;
+    // Lets the commands know how to find this process.
     store.save(&session)?;
-    Ok((store, listener, session))
+    Ok(Admission::Commands(store, listener, session))
+}
+
+/// Gets the saved password, once per login and only if the customer approves.
+fn take_password(store: &SessionStore, keychain: &Keychain) -> Result<Credentials, Notice> {
+    if !store.claim_password()? {
+        return Err(Notice::Ignored);
+    }
+    let credentials = keychain.unlock()?.ok_or(Notice::Ignored)?;
+    // The login could have been cancelled before the customer approved.
+    if !store.is_expecting_login()? {
+        return Err(Notice::Ignored);
+    }
+    store.doubt_password()?;
+    Ok(credentials)
 }
 
 /// Passes the questions of the commands to the extension.
@@ -243,10 +290,12 @@ pub fn write_message(output: &mut impl Write, message: &impl Serialize) -> io::R
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use std::fs;
+
+    use serde_json::Value;
 
     use super::*;
-    use crate::{client::BankClient, testing::FakeBrowser};
+    use crate::{client::BankClient, session::LoginRequest, testing::FakeBrowser};
 
     fn encode(body: &[u8]) -> Vec<u8> {
         let length = u32::try_from(body.len()).unwrap();
@@ -257,71 +306,165 @@ mod tests {
         encode(json!({"protocol": protocol}).to_string().as_bytes())
     }
 
-    /// Returns the first message that the browser gets.
-    fn first_answer(caller: &str, input: &[u8], store: &SessionStore) -> Value {
-        let (mut answer, output) = io::pipe().unwrap();
-        run(caller, &mut &input[..], output, Ok(store.clone())).unwrap();
-        read_message(&mut answer).unwrap()
+    /// The first message when the login page needs a password.
+    fn login_hello(protocol: u32) -> Vec<u8> {
+        let hello = json!({"protocol": protocol, "purpose": "login"});
+        encode(hello.to_string().as_bytes())
     }
 
-    fn store() -> (tempfile::TempDir, SessionStore) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::at(dir.path());
-        (dir, store)
+    struct Computer {
+        home: tempfile::TempDir,
+        paths: Paths,
+        store: SessionStore,
+    }
+
+    impl Computer {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let paths = Paths::for_tests(home.path());
+            let store = SessionStore::open(&paths);
+            Self { home, paths, store }
+        }
+
+        /// A computer where someone ran `bcol login`, with a saved password.
+        fn during_login() -> (Self, LoginRequest) {
+            let computer = Self::new();
+            Keychain::open(&computer.paths)
+                .save(&Credentials::new("fake-user", "0000"))
+                .unwrap();
+            let request = computer
+                .store
+                .expect_login(Duration::from_secs(60), true)
+                .unwrap();
+            (computer, request)
+        }
+
+        /// Returns the first message that the browser gets.
+        fn answer(&self, caller: &str, input: &[u8]) -> Value {
+            let (mut answer, output) = io::pipe().unwrap();
+            run(caller, &mut &input[..], output, Ok(self.paths.clone())).unwrap();
+            read_message(&mut answer).unwrap()
+        }
+
+        fn answer_extension(&self, input: &[u8]) -> Value {
+            self.answer(&extension::origin(), input)
+        }
     }
 
     #[test]
     fn the_session_lasts_as_long_as_the_browser_is_connected() {
-        let (_dir, store) = store();
-        let _request = store.expect_login(Duration::from_secs(60)).unwrap();
+        let computer = Computer::new();
+        let _request = computer
+            .store
+            .expect_login(Duration::from_secs(60), false)
+            .unwrap();
 
-        let answer = first_answer(&extension::origin(), &hello(PROTOCOL), &store);
+        let answer = computer.answer_extension(&hello(PROTOCOL));
 
         assert_eq!(answer, json!({"status": "connected"}));
-        assert!(store.load().unwrap().is_none());
+        assert!(computer.store.load().unwrap().is_none());
     }
 
     #[test]
     fn ignores_the_browser_when_nobody_ran_a_login() {
-        let (_dir, store) = store();
+        let (computer, request) = Computer::during_login();
+        drop(request);
 
-        for hello in [hello(PROTOCOL), hello(PROTOCOL + 1)] {
-            let answer = first_answer(&extension::origin(), &hello, &store);
+        for hello in [hello(PROTOCOL), hello(PROTOCOL + 1), login_hello(PROTOCOL)] {
+            let answer = computer.answer_extension(&hello);
 
             assert_eq!(answer, json!({"status": "ignored"}));
-            assert!(!store.has_outdated_extension());
+            assert!(!computer.store.has_outdated_extension());
         }
     }
 
     #[test]
     fn rejects_anything_else() {
-        let (_dir, store) = store();
-        let _request = store.expect_login(Duration::from_secs(60)).unwrap();
-        let origin = extension::origin();
-        let cases: [(&str, &str, &[u8]); 4] = [
-            ("other extension", "chrome-extension://a/", &hello(PROTOCOL)),
+        let (computer, _request) = Computer::during_login();
+        let (origin, stranger) = (extension::origin(), "chrome-extension://a/");
+        let cases: [(&str, &str, &[u8]); 5] = [
+            ("other extension", stranger, &hello(PROTOCOL)),
+            ("its login page", stranger, &login_hello(PROTOCOL)),
             ("not JSON", &origin, &encode(b"hello")),
             ("truncated", &origin, &hello(PROTOCOL)[..8]),
             ("too long", &origin, &u32::MAX.to_ne_bytes()),
         ];
         for (name, caller, input) in cases {
-            let answer = first_answer(caller, input, &store);
+            let answer = computer.answer(caller, input);
             assert_eq!(answer["status"], "error", "{name}");
-            assert!(!store.has_outdated_extension(), "{name}");
+            assert!(!computer.store.has_outdated_extension(), "{name}");
         }
+        assert!(!computer.store.is_password_in_doubt());
     }
 
     #[test]
     fn reports_an_extension_from_another_version() {
-        for hello in [hello(PROTOCOL + 1), encode(br#"{"headers": []}"#)] {
-            let (_dir, store) = store();
-            let _request = store.expect_login(Duration::from_secs(60)).unwrap();
+        let hellos = [
+            hello(PROTOCOL + 1),
+            login_hello(PROTOCOL + 1),
+            encode(br#"{"headers": []}"#),
+        ];
+        for hello in hellos {
+            let (computer, _request) = Computer::during_login();
 
-            let answer = first_answer(&extension::origin(), &hello, &store);
+            let answer = computer.answer_extension(&hello);
 
             assert_eq!(answer["status"], "error");
-            assert!(store.has_outdated_extension());
+            assert!(computer.store.has_outdated_extension());
         }
+    }
+
+    #[test]
+    fn gives_the_password_once_per_login() {
+        let (computer, _request) = Computer::during_login();
+
+        assert_eq!(
+            computer.answer_extension(&login_hello(PROTOCOL)),
+            json!({"status": "approved", "username": "fake-user", "password": "0000"})
+        );
+        assert_eq!(
+            computer.answer_extension(&login_hello(PROTOCOL)),
+            json!({"status": "ignored"})
+        );
+    }
+
+    #[test]
+    fn doubts_the_password_until_a_login_succeeds() {
+        let (computer, _request) = Computer::during_login();
+        assert!(!computer.store.is_password_in_doubt());
+
+        computer.answer_extension(&login_hello(PROTOCOL));
+        assert!(computer.store.is_password_in_doubt());
+
+        computer.answer_extension(&hello(PROTOCOL));
+        assert!(!computer.store.is_password_in_doubt());
+    }
+
+    #[test]
+    fn respects_that_the_customer_declines() {
+        let (computer, _request) = Computer::during_login();
+        fs::write(computer.home.path().join("declined"), "").unwrap();
+
+        // The page could load again, which is no reason to insist.
+        for _ in 0..2 {
+            let answer = computer.answer_extension(&login_hello(PROTOCOL));
+
+            assert_eq!(answer, json!({"status": "ignored"}));
+            assert!(!computer.store.is_password_in_doubt());
+            let _ = fs::remove_file(computer.home.path().join("declined"));
+        }
+    }
+
+    #[test]
+    fn keeps_the_password_if_the_login_ends_before_the_approval() {
+        let (computer, _request) = Computer::during_login();
+        let _ended = computer.store.expect_login(Duration::ZERO, true).unwrap();
+        let keychain = Keychain::open(&computer.paths);
+
+        let refusal = take_password(&computer.store, &keychain).unwrap_err();
+
+        assert_eq!(refusal, Notice::Ignored);
+        assert!(!computer.store.is_password_in_doubt());
     }
 
     #[tokio::test]

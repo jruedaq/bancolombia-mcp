@@ -7,7 +7,7 @@ use std::{
     process::ExitCode,
 };
 
-use bancolombia_mcp::{cli::Cli, error::Error, native_host, paths::Paths, session::SessionStore};
+use bancolombia_mcp::{cli::Cli, error::Error, native_host, paths::Paths};
 use clap::Parser as _;
 use tracing_subscriber::{
     filter::{LevelFilter, Targets},
@@ -38,8 +38,7 @@ fn main() -> ExitCode {
 }
 
 fn answer_browser(caller: &str) -> ExitCode {
-    let store = Paths::discover().map(|paths| SessionStore::open(&paths));
-    match native_host::run(caller, &mut io::stdin(), io::stdout(), store) {
+    match native_host::run(caller, &mut io::stdin(), io::stdout(), Paths::discover()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::warn!(%error, "could not answer the browser");

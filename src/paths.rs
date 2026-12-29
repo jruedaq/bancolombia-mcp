@@ -15,6 +15,8 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct Paths {
     home: PathBuf,
+    #[cfg(debug_assertions)]
+    is_test: bool,
 }
 
 impl Paths {
@@ -23,7 +25,7 @@ impl Paths {
     pub fn discover() -> Result<Self> {
         #[cfg(debug_assertions)]
         if let Some(home) = env::var_os("BCOL_TEST_HOME") {
-            return Ok(Self::under(home));
+            return Ok(Self::for_tests(home));
         }
         env::home_dir()
             .filter(|home| !home.as_os_str().is_empty())
@@ -32,7 +34,25 @@ impl Paths {
     }
 
     pub fn under(home: impl Into<PathBuf>) -> Self {
-        Self { home: home.into() }
+        Self {
+            home: home.into(),
+            #[cfg(debug_assertions)]
+            is_test: false,
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn for_tests(home: impl Into<PathBuf>) -> Self {
+        Self {
+            is_test: true,
+            ..Self::under(home)
+        }
+    }
+
+    /// Whether to leave alone what is not under the home directory.
+    #[cfg(debug_assertions)]
+    pub fn is_test(&self) -> bool {
+        self.is_test
     }
 
     pub fn home(&self) -> &Path {

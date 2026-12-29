@@ -24,6 +24,8 @@ use crate::{
 const SESSION_FILE: &str = "session.json";
 const LOGIN_REQUEST_FILE: &str = "login-request";
 const OUTDATED_EXTENSION_FILE: &str = "outdated-extension";
+const PASSWORD_REQUEST_FILE: &str = "password-request";
+const PASSWORD_IN_DOUBT_FILE: &str = "password-in-doubt";
 const FORMAT_VERSION: u32 = 2;
 
 /// The way to the extension while the customer is logged in.
@@ -156,15 +158,44 @@ impl SessionStore {
     }
 
     /// Accepts the browser until the returned guard is dropped or `timeout`
-    /// passes, whichever comes first.
-    pub fn expect_login(&self, timeout: Duration) -> Result<LoginRequest> {
+    /// passes, whichever comes first. If it goes `with_password`, the browser can
+    /// also have the saved one, once.
+    pub fn expect_login(&self, timeout: Duration, with_password: bool) -> Result<LoginRequest> {
         remove_if_exists(&self.dir.join(OUTDATED_EXTENSION_FILE))?;
+        let password_path = self.dir.join(PASSWORD_REQUEST_FILE);
+        if with_password {
+            self.write(&password_path, b"")?;
+        } else {
+            remove_if_exists(&password_path)?;
+        }
         let deadline = Timestamp::now()
             .saturating_add(timeout)
             .expect("the timeout is a plain duration");
         let path = self.dir.join(LOGIN_REQUEST_FILE);
         self.write(&path, deadline.to_string().as_bytes())?;
-        Ok(LoginRequest { path })
+        Ok(LoginRequest {
+            paths: [path, password_path],
+        })
+    }
+
+    /// Whether the caller can have the saved password. Only one can per login.
+    pub fn claim_password(&self) -> Result<bool> {
+        remove_if_exists(&self.dir.join(PASSWORD_REQUEST_FILE))
+    }
+
+    /// Remembers that the saved password is in use, before knowing whether it
+    /// works. The bank locks its customers out after some failures, so nobody
+    /// should try it again until a login succeeds.
+    pub fn doubt_password(&self) -> Result<()> {
+        self.write(&self.dir.join(PASSWORD_IN_DOUBT_FILE), b"")
+    }
+
+    pub fn is_password_in_doubt(&self) -> bool {
+        self.dir.join(PASSWORD_IN_DOUBT_FILE).exists()
+    }
+
+    pub fn trust_password(&self) -> Result<()> {
+        remove_if_exists(&self.dir.join(PASSWORD_IN_DOUBT_FILE)).map(drop)
     }
 
     /// Whether someone is waiting for a login right now. The deadline covers
@@ -206,13 +237,15 @@ impl SessionStore {
 #[derive(Debug)]
 #[must_use = "the browser is rejected once this is dropped"]
 pub struct LoginRequest {
-    path: PathBuf,
+    paths: [PathBuf; 2],
 }
 
 impl Drop for LoginRequest {
     fn drop(&mut self) {
-        if let Err(error) = remove_if_exists(&self.path) {
-            tracing::warn!(%error, "could not close the login request");
+        for path in &self.paths {
+            if let Err(error) = remove_if_exists(path) {
+                tracing::warn!(%error, "could not close the login request");
+            }
         }
     }
 }
@@ -225,10 +258,12 @@ fn read_if_exists(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn remove_if_exists(path: &Path) -> Result<()> {
+/// Reports whether it existed.
+fn remove_if_exists(path: &Path) -> Result<bool> {
     match fs::remove_file(path) {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(file_error(path, source)),
-        _ => Ok(()),
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(file_error(path, source)),
     }
 }
 
@@ -330,13 +365,33 @@ mod tests {
         let (_root, store) = store();
         assert!(!store.is_expecting_login().unwrap());
 
-        let request = store.expect_login(Duration::from_secs(60)).unwrap();
+        let request = store.expect_login(Duration::from_secs(60), false).unwrap();
         assert!(store.is_expecting_login().unwrap());
         drop(request);
         assert!(!store.is_expecting_login().unwrap());
 
-        let _expired = store.expect_login(Duration::ZERO).unwrap();
+        let _expired = store.expect_login(Duration::ZERO, false).unwrap();
         assert!(!store.is_expecting_login().unwrap());
+    }
+
+    #[test]
+    fn the_password_is_offered_once_and_only_during_a_login() {
+        let (_root, store) = store();
+        let login = |with_password| store.expect_login(Duration::from_secs(60), with_password);
+        assert!(!store.claim_password().unwrap());
+
+        let request = login(true).unwrap();
+        assert!(store.claim_password().unwrap());
+        assert!(!store.claim_password().unwrap());
+        drop(request);
+
+        drop(login(true).unwrap());
+        assert!(!store.claim_password().unwrap());
+
+        // As if `bcol` had been killed.
+        std::mem::forget(login(true).unwrap());
+        let _request = login(false).unwrap();
+        assert!(!store.claim_password().unwrap());
     }
 
     #[test]
@@ -345,7 +400,7 @@ mod tests {
         store.report_outdated_extension().unwrap();
         assert!(store.has_outdated_extension());
 
-        let _request = store.expect_login(Duration::from_secs(60)).unwrap();
+        let _request = store.expect_login(Duration::from_secs(60), false).unwrap();
 
         assert!(!store.has_outdated_extension());
     }

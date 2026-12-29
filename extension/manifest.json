@@ -18,6 +18,12 @@
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["https://svpersonas.apps.bancolombia.com/autenticacion*"],
+      "js": ["login.js"]
+    }
+  ],
   "permissions": ["nativeMessaging", "scripting", "webRequest"],
   "host_permissions": ["https://*.apps.bancolombia.com/*"]
 }

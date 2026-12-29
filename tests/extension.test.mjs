@@ -67,7 +67,11 @@ class Browser {
         setBadgeText: ({ text }) => (this.badge = text),
         setTitle: ({ title }) => (this.title = title),
       },
-      runtime: { connectNative: (host) => this.connect(host), getManifest: () => manifest },
+      runtime: {
+        connectNative: (host) => this.connect(host),
+        getManifest: () => manifest,
+        onMessage: event("message"),
+      },
       scripting: {
         executeScript: async ({ target, func, args }) => {
           if (this.pageIsGone) throw new Error("No tab with id: 7");
@@ -116,11 +120,91 @@ class Browser {
     this.transfer({ ...PAGE, method, url: ACCOUNTS, ...page }, headers, status);
   }
 
+  /** The login page asks for a password. Returns the answer and how `bcol` gives it. */
+  askPassword() {
+    const answer = new Promise((resolve) => {
+      assert.equal(this.listeners.message("login", {}, resolve), true);
+    });
+    return { answer, port: this.ports.at(-1) };
+  }
+
   /** Someone ran `bcol login`, and the customer logged in. */
   login(page) {
     this.request(page);
     this.ports[0].receive({ status: "connected" });
     return this.ports[0];
+  }
+}
+
+/** An element that only `selector` finds. The page can still change its `children`. */
+function element(selector, children, properties) {
+  const all = (parent) => parent.flatMap((child) => [child, ...all(child.children)]);
+  return {
+    selector,
+    children,
+    querySelectorAll: (wanted) =>
+      all(children).filter(({ selector }) => wanted === "*" || wanted === selector),
+    ...properties,
+  };
+}
+
+/** The bank's login page, where `answer` is what the extension gets from `bcol`. */
+class LoginPage {
+  asked = 0;
+  clicks = 0;
+  events = [];
+  clock = 0;
+  username = this.field("username");
+  password = this.field("password");
+  submit = element("button.bc-button-primary", [], {
+    disabled: true,
+    click: () => this.clicks++,
+  });
+  card = element("bc-card-authentication", [this.submit]);
+  children = [this.username, this.password, this.card];
+
+  constructor(answer = async () => ({ username: "fake-user", password: "0000" })) {
+    this.answer = answer;
+  }
+
+  field(name) {
+    const dispatchEvent = ({ type, bubbles }) => {
+      this.events.push([name, type, field.value, bubbles]);
+      // The page checks both fields whenever one changes.
+      if (type === "input") this.submit.disabled = !this.isComplete();
+    };
+    const methods = { value: "", dispatchEvent, focus() {}, blur() {} };
+    const field = element(`input#${name}`, [], methods);
+    return field;
+  }
+
+  isComplete() {
+    return this.username.value !== "" && this.password.value.length === 4;
+  }
+
+  /** Runs the extension's script until it finishes, without the real waits. */
+  async open() {
+    const sendMessage = (message) => {
+      assert.equal(message, "login");
+      this.asked++;
+      return this.answer(this);
+    };
+    const globals = {
+      chrome: { runtime: { sendMessage } },
+      Date: { now: () => this.clock },
+      document: element("", this.children),
+      Event,
+      setTimeout: (callback, delay) => {
+        this.clock += delay;
+        setImmediate(callback);
+      },
+    };
+    await runInNewContext(read("login.js"), globals);
+    let last;
+    do {
+      last = this.clock;
+      for (let turn = 0; turn < 5; turn++) await settle();
+    } while (this.clock !== last);
   }
 }
 
@@ -139,7 +223,7 @@ test("connects once when the bank accepts a request", () => {
 
   assert.equal(browser.ports.length, 1);
   assert.equal(browser.ports[0].host, "io.github.jruedaq.bcol");
-  assert.deepEqual(browser.ports[0].sent, [{ protocol: 3 }]);
+  assert.deepEqual(browser.ports[0].sent, [{ protocol: 4 }]);
   assert.equal(browser.badge, "");
   browser.ports[0].receive({ status: "connected" });
   assert.equal(browser.badge, "✓");
@@ -165,7 +249,7 @@ test("forgets the session when nobody ran bcol login", async () => {
 
   assert.equal(port.open, false);
   assert.equal(browser.badge, "");
-  assert.deepEqual(port.sent, [{ protocol: 3 }]);
+  assert.deepEqual(port.sent, [{ protocol: 4 }]);
   assert.equal(browser.requests.length, 0);
   browser.request();
   assert.equal(browser.ports.length, 2);
@@ -360,10 +444,118 @@ test("explains what went wrong", async () => {
   }
 });
 
+test("gets the saved password from bcol when the customer approves", async () => {
+  const browser = new Browser();
+  const { answer, port } = browser.askPassword();
+  assert.equal(port.host, "io.github.jruedaq.bcol");
+  assert.deepEqual(port.sent, [{ protocol: 4, purpose: "login" }]);
+
+  port.receive({ status: "approved", username: "fake-user", password: "0000" });
+
+  assert.deepEqual(plain(await answer), { username: "fake-user", password: "0000" });
+  assert.equal(port.open, false);
+  assert.equal(browser.badge, "");
+  browser.request();
+  assert.deepEqual(browser.ports[1].sent, [{ protocol: 4 }]);
+});
+
+test("gets no password otherwise", async () => {
+  const refusals = {
+    ignored: [(port) => port.receive({ status: "ignored" }), ""],
+    error: [(port) => port.receive({ status: "error", message: "no keychain" }), "!"],
+    stopped: [(port) => port.break(), ""],
+  };
+  for (const [name, [refuse, badge]] of Object.entries(refusals)) {
+    const browser = new Browser();
+    const { answer, port } = browser.askPassword();
+
+    refuse(port);
+
+    assert.equal(await answer, undefined, name);
+    assert.equal(browser.badge, badge, name);
+  }
+});
+
+test("logs in with the saved password", async () => {
+  const page = new LoginPage();
+
+  await page.open();
+
+  assert.deepEqual(page.events, [
+    ["username", "input", "fake-user", true],
+    ["username", "change", "fake-user", true],
+    ["password", "input", "0000", true],
+    ["password", "change", "0000", true],
+  ]);
+  assert.deepEqual([page.asked, page.clicks], [1, 1]);
+});
+
+test("finds the login form inside web components", async () => {
+  const page = new LoginPage();
+  const { username, password, submit } = page;
+  const inputs = element("", [element("bc-input", [], { shadowRoot: element("", [password]) })]);
+  const card = element("bc-card-authentication", [], { shadowRoot: element("", [submit]) });
+  page.children = [username, inputs, card];
+
+  await page.open();
+
+  assert.deepEqual([page.asked, page.clicks], [1, 1]);
+});
+
+test("waits for the login form", async () => {
+  const page = new LoginPage();
+  const last = page.children.pop();
+  const opened = page.open();
+  await settle();
+  assert.equal(page.asked, 0);
+
+  page.children.push(last);
+  await opened;
+
+  assert.deepEqual([page.asked, page.clicks], [1, 1]);
+});
+
+test("does not ask for the password if the form is not the expected one", async () => {
+  const changes = {
+    "no form": (page) => (page.children = []),
+    "two forms": (page) => page.children.push(...page.children),
+    "no password": (page) => page.children.splice(1, 1),
+    "two buttons": (page) => page.card.children.push(page.submit),
+    "another button": (page) => (page.card.selector = "bc-other-card"),
+    "someone typed": (page) => (page.username.value = "someone"),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const page = new LoginPage();
+    change(page);
+
+    await page.open();
+
+    assert.deepEqual([page.asked, page.clicks, page.events.length], [0, 0, 0], name);
+  }
+});
+
+test("leaves the form to the customer", async () => {
+  const saved = { username: "fake-user", password: "0000" };
+  const declined = new LoginPage(async () => undefined);
+  const typedMeanwhile = new LoginPage(async (page) => {
+    page.password.value = "12";
+    return saved;
+  });
+  for (const page of [declined, typedMeanwhile]) {
+    await page.open();
+    assert.deepEqual([page.asked, page.clicks, page.events.length], [1, 0, 0]);
+  }
+
+  const rejected = new LoginPage(async () => ({ ...saved, password: "wrong" }));
+  await rejected.open();
+  assert.deepEqual([rejected.asked, rejected.clicks], [1, 0]);
+});
+
 test("asks for no more access than it needs", () => {
   assert.deepEqual(manifest.permissions, ["nativeMessaging", "scripting", "webRequest"]);
   assert.deepEqual(manifest.host_permissions, ["https://*.apps.bancolombia.com/*"]);
-  assert.equal(manifest.content_scripts, undefined);
+  const matches = ["https://svpersonas.apps.bancolombia.com/autenticacion*"];
+  assert.deepEqual(manifest.content_scripts, [{ matches, js: ["login.js"] }]);
   const services = [DEPOSITS, CARDS, FUNDS].map((service) => `${service}/*`);
   assert.deepEqual([...new Set(new Browser().filters)], services);
 });

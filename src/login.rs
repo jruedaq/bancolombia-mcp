@@ -1,7 +1,8 @@
 //! Waits for the customer to log in on their own browser.
 //!
-//! Credentials are only ever typed into the bank's page. Once the login is
-//! complete, the extension connects through [`native_host`](crate::native_host).
+//! They type their password in the bank's page, or approve that the extension
+//! writes the saved one there. Once the login is complete, the extension connects
+//! through [`native_host`](crate::native_host).
 
 use std::time::Duration;
 
@@ -16,7 +17,8 @@ use crate::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Accepts a session from `browser` during `timeout`.
+/// Accepts a session from `browser` during `timeout`, and lets it have the saved
+/// password if it goes `with_password`.
 ///
 /// `open` runs once `bcol` is ready to receive it, and should take the customer
 /// to the login page.
@@ -24,10 +26,11 @@ pub async fn receive_session(
     store: &SessionStore,
     browser: Browser,
     timeout: Duration,
+    with_password: bool,
     open: impl FnOnce() -> Result<()>,
 ) -> Result<Session> {
     let started = Timestamp::now();
-    let _request = store.expect_login(timeout)?;
+    let _request = store.expect_login(timeout, with_password)?;
     open()?;
     tokio::select! {
         session = poll(store, browser, started) => session,
@@ -68,12 +71,13 @@ mod tests {
     async fn returns_the_session_that_arrives_after_opening_the_page() {
         let (_dir, store) = store();
 
-        let received = receive_session(&store, Browser::Edge, Duration::from_secs(5), || {
-            assert!(store.is_expecting_login()?);
-            store.save(&Session::new(NEW))
-        })
-        .await
-        .unwrap();
+        let received =
+            receive_session(&store, Browser::Edge, Duration::from_secs(5), false, || {
+                assert!(store.is_expecting_login()?);
+                store.save(&Session::new(NEW))
+            })
+            .await
+            .unwrap();
 
         assert_eq!(received.port(), NEW);
         assert!(!store.is_expecting_login().unwrap());
@@ -84,7 +88,7 @@ mod tests {
         let (_dir, store) = store();
 
         let timeout = Duration::from_millis(300);
-        let result = receive_session(&store, Browser::Edge, timeout, || Ok(())).await;
+        let result = receive_session(&store, Browser::Edge, timeout, false, || Ok(())).await;
 
         assert!(matches!(result, Err(Error::LoginTimedOut)));
         assert!(!store.is_expecting_login().unwrap());
@@ -95,7 +99,7 @@ mod tests {
     async fn does_not_wait_for_an_outdated_extension() {
         let (_dir, store) = store();
 
-        let result = receive_session(&store, Browser::Edge, Duration::from_secs(5), || {
+        let result = receive_session(&store, Browser::Edge, Duration::from_secs(5), false, || {
             store.report_outdated_extension()
         })
         .await;

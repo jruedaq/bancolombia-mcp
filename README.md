@@ -13,7 +13,7 @@
 Consulta tus cuentas, tarjetas de crédito y fondos de Bancolombia desde Claude u otro asistente compatible con [MCP](https://modelcontextprotocol.io), o directamente en la terminal con el comando `bcol`.
 
 - **Open source.** Puedes usarlo, revisar el código, modificarlo y aportar, con licencia [MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE).
-- **Tu clave no pasa por aquí.** Inicias sesión en la página del banco, con tu navegador de siempre.
+- **Entras con tu huella.** En macOS, `bcol` te pide el usuario y la clave una sola vez, los guarda en el llavero del sistema y llena por ti la página del banco, en tu navegador de siempre.
 - **Sin intermediarios.** Las consultas salen de tu propio navegador: no hay servidores propios ni telemetría. Si lo usas con un asistente, su proveedor sí recibe lo que consultes.
 
 > [!IMPORTANT]
@@ -83,12 +83,14 @@ Si no la quieres en el primer navegador que encuentre, elige otro con `--browser
 bcol login
 ```
 
-Se abre la página del banco en tu navegador. Entra como siempre y, cuando veas tus productos, vuelve a la terminal: `bcol` ya puede consultarlos. Deja abierta esa pestaña mientras lo usas.
+La primera vez, `bcol` te pide el usuario y la clave del banco, y los guarda en el llavero de macOS. Luego abre la página del banco en tu navegador, te pide aprobar con Touch ID o con la contraseña de tu Mac, y entra por ti. Si el banco pide otra verificación, la haces tú en su página. Deja abierta esa pestaña mientras usas `bcol`.
+
+Si prefieres no guardar la clave, presiona Enter cuando te pida el usuario y entra a mano en la página. En Linux y Windows siempre es así, por ahora. Antes de decidir, revisa [cómo se protege y qué riesgos quedan](#seguridad-y-privacidad).
 
 > [!NOTE]
-> El banco cierra la sesión a los pocos minutos, incluso mientras usas `bcol`. Cuando pase, o si cierras la pestaña, ejecuta `bcol login` de nuevo.
+> El banco cierra la sesión a los pocos minutos, incluso mientras usas `bcol`. Si guardaste la clave, tu siguiente consulta en la terminal te pide la huella y vuelve a entrar. Si no, ejecuta `bcol login` de nuevo.
 
-**Para actualizar,** repite el paso 1. Si la extensión también cambió, `bcol login` te pedirá que la recargues.
+**Para actualizar,** repite el paso 1. Si la extensión también cambió, `bcol login` te pedirá que la recargues: usa el botón ↻ de su tarjeta, que en Edge se llama «Volver a cargar».
 
 ## Uso con un asistente
 
@@ -129,12 +131,13 @@ Inicia sesión con `bcol login` y pregunta, por ejemplo:
 
 | Comando | Qué hace |
 |---|---|
-| `bcol login` | Inicia sesión con tu navegador |
+| `bcol login` | Inicia sesión con tu navegador. La primera vez te pide el usuario y la clave |
 | `bcol balance` | Muestra los saldos y deudas sin revelar los números de cuenta |
 | `bcol accounts` | Lista las cuentas, tarjetas y fondos con su número, saldo y deuda |
 | `bcol transactions <cuenta>` | Lista los movimientos de los últimos 30 días de una cuenta de ahorros o corriente |
 | `bcol status` | Muestra si tu navegador está conectado |
 | `bcol logout` | Desconecta tu navegador |
+| `bcol logout --forget-password` | También borra el usuario y la clave del llavero |
 | `bcol extension remove` | Borra la extensión de este equipo |
 
 Para indicar la cuenta bastan sus últimos 4 dígitos. Las fechas van como `2026-01-31`:
@@ -161,6 +164,8 @@ En los movimientos, un valor positivo es plata que entró, y uno negativo, plata
 | `2` | El comando está mal escrito |
 | `3` | No hay sesión o ya terminó |
 
+Un script siempre recibe el código `3` si no hay sesión: las consultas solo entran por ti cuando las ejecutas en una terminal.
+
 ## Cómo funciona
 
 ```mermaid
@@ -171,7 +176,9 @@ sequenceDiagram
     participant B as Página del banco
     P->>C: bcol login
     C->>B: Abre la página en tu navegador
-    P->>B: Escribes tu usuario y tu clave
+    P->>C: Apruebas con tu huella
+    C->>E: Le entrega el usuario y la clave
+    E->>B: Llena el formulario de ingreso
     B-->>E: La página carga tus productos
     E->>C: Se conecta, dentro de tu equipo
     C->>E: Pide saldos o movimientos
@@ -182,14 +189,21 @@ sequenceDiagram
 
 En las pruebas, el banco rechazó las consultas hechas por fuera de su página, así que `bcol` no lo contacta directamente. Cuando ya entraste, la extensión observa las peticiones con las que la página carga tus productos y hace las de `bcol` de la misma forma, desde esa pestaña. Para el banco, son una consulta más de su página.
 
-La extensión solo sabe pedir las listas de tus cuentas, tarjetas y fondos, y los movimientos de una cuenta. No atiende a `bcol` si no ejecutaste `bcol login`, y no automatiza el ingreso: las verificaciones del banco las haces tú.
+La extensión solo sabe pedir las listas de tus cuentas, tarjetas y fondos, y los movimientos de una cuenta. No atiende a `bcol` si no hay un ingreso que tú iniciaste. Llena el formulario como lo haría un gestor de contraseñas; si no guardaste la clave, lo llenas tú.
 
 ## Seguridad y privacidad
 
 - **La sesión del banco no sale de tu navegador.** La extensión la tiene solo en memoria, y la olvida cuando cierras la pestaña, ejecutas `bcol logout` o pasan diez minutos sin uso.
 - **Mientras esté abierta, los programas de tu usuario pueden consultar tus cuentas.** `bcol` los atiende en un puerto local que exige una clave aleatoria, guardada en `~/.local/state/bcol/session.json` (en Windows, `%LOCALAPPDATA%\bcol`). En macOS y Linux solo tu usuario puede leer ese archivo. No uses `bcol` en equipos compartidos.
 - **El asistente ve lo que consulta.** Con el servidor MCP, los saldos y movimientos llegan al proveedor de tu asistente, por ejemplo Anthropic si usas Claude. Las descripciones pueden traer nombres de otras personas. De los números largos, como cuentas, teléfonos o documentos, solo se envían los últimos dígitos.
-- **La extensión pide lo mínimo:** ver las peticiones de la banca en línea, hacer las suyas desde esa pestaña y comunicarse con `bcol`. No lee el formulario de ingreso, no modifica la página ni contacta otros servidores.
+- **La extensión pide lo mínimo:** ver las peticiones de la banca en línea, hacer las suyas desde esa pestaña y comunicarse con `bcol`. No contacta otros servidores ni recoge lo que escribes, y lo único que modifica es el formulario de ingreso, si guardaste tu clave.
+
+**Tu clave del banco,** si la guardas:
+
+- Queda en el llavero de macOS, nunca en un archivo, y no se le entrega al asistente.
+- Solo se usa en un ingreso que tú iniciaste, una vez y después de que lo apruebes con Touch ID o con la contraseña de tu Mac. La extensión la escribe únicamente en la página de ingreso del banco, y solo si el formulario es el que conoce.
+- Si un ingreso no termina bien, `bcol` no la vuelve a usar: te la pide de nuevo. Así, una clave vieja no bloquea tu usuario por intentos fallidos.
+- **Quedan riesgos.** Un programa malicioso que ya se ejecute con tu usuario podría robarla, y ante el banco tú respondes por el uso de tu clave. Si no te convence, no la guardes: todo lo demás funciona igual.
 
 Para reportar una vulnerabilidad, sigue las indicaciones de [SECURITY.md](SECURITY.md).
 
@@ -204,6 +218,7 @@ Es una versión **alfa**. Esto es lo que se ha comprobado:
 | Cuenta corriente real | Experimental: falta probarla |
 | Tarjetas de crédito reales | Se listan con su cupo disponible y su deuda, en macOS con Edge. Todavía no muestra sus movimientos |
 | Fondos de inversión reales | Experimental: el banco todavía rechaza la consulta de su saldo |
+| Ingreso con la clave guardada | Funciona con el banco real, en macOS con Edge |
 | Linux y Windows | Solo pruebas automáticas, sin navegador |
 
 Compara siempre los resultados con la página o la app del banco. Si algo no coincide, [cuéntalo en un issue](https://github.com/jruedaq/bancolombia-mcp/issues).
@@ -215,6 +230,8 @@ Compara siempre los resultados con la página o la app del banco. Si algo no coi
 | `no session arrived` | Revisa que la extensión esté activa y que alcances a ver tus productos en la página del banco |
 | `the extension in your browser is out of date` | Recárgala en la página de extensiones y repite el comando |
 | `the session ended` | El banco la cerró o cerraste su pestaña. Ejecuta `bcol login` |
+| `The last login with your saved password did not finish` | Escribe de nuevo el usuario y la clave, por si cambiaste la clave o quedó mal escrita |
+| macOS pide la contraseña del llavero | Puede pasar una vez después de actualizar `bcol`. Escribe la contraseña de tu Mac y elige «Permitir siempre» |
 | La extensión muestra un `!` | Deja el cursor sobre el ícono para ver la causa. Si `bcol` no respondió, ejecuta `bcol extension install` |
 | `the bank's response is not JSON` | El banco puede estar en mantenimiento o bloqueando la consulta. Espera antes de intentarlo de nuevo |
 | `the format of the bank's response changed` | El banco cambió su API: abre un issue con el mensaje |

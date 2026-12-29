@@ -10,6 +10,7 @@ use std::{
 
 use assert_cmd::{assert::OutputAssertExt as _, cargo::cargo_bin};
 use bancolombia_mcp::{
+    credentials::{Credentials, Keychain},
     extension,
     native_host::{PROTOCOL, read_message, write_message},
     paths::Paths,
@@ -50,9 +51,17 @@ impl Computer {
         SessionStore::open(&Paths::under(self.home.path()))
     }
 
+    /// Not the real one.
+    fn keychain(&self) -> Keychain {
+        Keychain::open(&Paths::for_tests(self.home.path()))
+    }
+
     /// Opens a browser where the customer has just logged in to `bank`.
     fn browser(&self, bank: fn(&Value) -> Response) -> Browser {
-        let _login = self.store().expect_login(Duration::from_secs(60)).unwrap();
+        let _login = self
+            .store()
+            .expect_login(Duration::from_secs(60), false)
+            .unwrap();
         let (browser, answer) = Browser::open(self, &json!({"protocol": PROTOCOL}), bank);
         assert_eq!(answer, json!({"status": "connected"}));
         browser
@@ -287,6 +296,56 @@ fn asks_to_reload_an_outdated_extension() {
         .code(1)
         .stdout("")
         .stderr(contains("reload it in edge://extensions"));
+}
+
+#[cfg_attr(windows, ignore = "writes to the real registry")]
+#[test]
+fn logs_in_with_the_saved_password() {
+    let computer = Computer::new();
+    computer
+        .bcol(&["extension", "install", "--browser", "edge", "--no-open"])
+        .assert()
+        .success();
+    let credentials = Credentials::new("fake-user", "fake-password");
+    computer.keychain().save(&credentials).unwrap();
+    let page = json!({"protocol": PROTOCOL, "purpose": "login"});
+    let login = |expected: Value| {
+        let login = computer.start_login();
+        let (_, answer) = Browser::open(&computer, &page, bank);
+        assert_eq!(answer, expected);
+        login
+    };
+    let finish = |login: Child, expected: &str| {
+        let (_browser, _) = Browser::open(&computer, &json!({"protocol": PROTOCOL}), bank);
+        let output = login.wait_with_output().unwrap();
+        let shown = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+        assert!(!shown.contains("fake-"), "{shown}");
+        output.assert().success().stdout(contains(expected));
+    };
+    let approved = json!({
+        "status": "approved",
+        "username": "fake-user",
+        "password": "fake-password",
+    });
+
+    finish(login(approved.clone()), "Approve with Touch ID");
+
+    // This time, the bank rejects it.
+    let mut failed = login(approved);
+    failed.kill().unwrap();
+    failed.wait().unwrap();
+    finish(
+        login(json!({"status": "ignored"})),
+        "bcol will not use it again",
+    );
+    assert!(!computer.store().is_password_in_doubt());
+
+    computer
+        .bcol(&["logout", "--forget-password"])
+        .assert()
+        .success()
+        .stdout(contains("Deleted your username and password"));
+    assert!(!computer.keychain().has_credentials().unwrap());
 }
 
 #[test]

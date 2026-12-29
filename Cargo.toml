@@ -22,7 +22,8 @@ path = "src/main.rs"
 dist = true
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only allowed to use Touch ID.
+unsafe_code = "deny"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
@@ -57,6 +58,14 @@ debug = false
 [profile.release]
 lto = "thin"
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSError", "NSString"] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["LAContext", "block2"] }
+rpassword = "7.5.5"
+security-framework = "3.7"
 
 [target."cfg(windows)".dependencies]
 windows-registry = "0.101.0"

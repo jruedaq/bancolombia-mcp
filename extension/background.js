@@ -5,14 +5,14 @@
 // is open, with the headers the web app uses there. Those headers stay in
 // memory, and never leave the browser.
 //
-// It never reads the login form, changes a page, or contacts another server.
-// It serves `bcol` only after someone runs `bcol login`, and only with the
-// requests listed below.
+// It never contacts another server. It serves `bcol` only after someone runs
+// `bcol login`, and only with the requests listed below. The one page it changes
+// is the login form, for customers who saved their password: see login.js.
 
 const NATIVE_HOST = "io.github.jruedaq.bcol";
 
 /** Changes along with the messages exchanged with `bcol`. */
-const PROTOCOL = 3;
+const PROTOCOL = 4;
 
 /** The bank ends idle sessions sooner than this. */
 const IDLE_LIMIT_MS = 10 * 60 * 1000;
@@ -132,6 +132,34 @@ chrome.webRequest.onErrorOccurred.addListener(({ requestId }) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === accepted?.tabId) end();
 });
+
+chrome.runtime.onMessage.addListener((message, _sender, answer) => {
+  if (message !== "login") return;
+  askPassword().then(answer);
+  // The answer comes later.
+  return true;
+});
+
+/**
+ * Asks `bcol` for the saved username and password. There is no answer unless
+ * someone ran `bcol login` and the customer approves.
+ */
+function askPassword() {
+  return new Promise((resolve) => {
+    const opened = chrome.runtime.connectNative(NATIVE_HOST);
+    opened.onMessage.addListener(({ status, message, ...credentials }) => {
+      if (status === "error") show("!", `bcol could not log in: ${message}`);
+      resolve(status === "approved" ? credentials : undefined);
+      opened.disconnect();
+    });
+    opened.onDisconnect.addListener(() => {
+      // Reading it keeps the browser from reporting it as a mistake.
+      void chrome.runtime.lastError;
+      resolve();
+    });
+    opened.postMessage({ protocol: PROTOCOL, purpose: "login" });
+  });
+}
 
 /** Starts `bcol`, which only stays if someone ran `bcol login`. */
 function connect() {

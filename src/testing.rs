@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use crate::{
     extension,
     native_host::{self, PROTOCOL, read_message, write_message},
+    paths::Paths,
     session::{Session, SessionStore},
 };
 
@@ -27,14 +28,14 @@ impl FakeBrowser {
     /// Logs in to a bank that answers each question with a status and a body.
     pub fn with_bank(mut bank: impl FnMut(&Value) -> (u16, Value) + Send + 'static) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = SessionStore::at(dir.path());
-        let _login = store.expect_login(Duration::from_secs(60)).unwrap();
+        let paths = Paths::for_tests(dir.path());
+        let store = SessionStore::open(&paths);
+        let _login = store.expect_login(Duration::from_secs(60), false).unwrap();
         let (mut host_input, mut to_host) = io::pipe().unwrap();
         let (mut from_host, host_output) = io::pipe().unwrap();
-        let host_store = Ok(store.clone());
         thread::spawn(move || {
             let origin = extension::origin();
-            native_host::run(&origin, &mut host_input, host_output, host_store).unwrap();
+            native_host::run(&origin, &mut host_input, host_output, Ok(paths)).unwrap();
         });
         write_message(&mut to_host, &json!({"protocol": PROTOCOL})).unwrap();
         let answer: Value = read_message(&mut from_host).unwrap();

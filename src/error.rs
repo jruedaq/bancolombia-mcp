@@ -25,6 +25,9 @@ pub enum Error {
     #[error("login cancelled")]
     LoginCancelled,
 
+    #[error("could not use the keychain: {0}")]
+    Keychain(String),
+
     #[error("no browser is connected yet; run `bcol extension install`")]
     ExtensionNotInstalled,
 
