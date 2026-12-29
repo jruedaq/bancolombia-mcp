@@ -14,7 +14,7 @@ Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con
 
 - **Open source.** Puedes usarlo, revisar el código, modificarlo y aportar, con licencia [MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE).
 - **Tu clave no pasa por aquí.** Inicias sesión en la página del banco, con tu navegador de siempre.
-- **Sin intermediarios.** `bcol` consulta al banco desde tu equipo: no hay servidores propios ni telemetría. Si lo usas con un asistente, su proveedor sí recibe lo que consultes.
+- **Sin intermediarios.** Las consultas salen de tu propio navegador: no hay servidores propios ni telemetría. Si lo usas con un asistente, su proveedor sí recibe lo que consultes.
 
 > [!IMPORTANT]
 > Este es un proyecto personal y **no oficial**: no está afiliado a Bancolombia ni cuenta con su aprobación. Usa la API interna de su página web, que puede cambiar o bloquearse sin aviso. Revisa los términos del banco antes de usarlo; lo usas bajo tu responsabilidad.
@@ -82,10 +82,12 @@ Si no la quieres en el primer navegador que encuentre, elige otro con `--browser
 bcol login
 ```
 
-Se abre la página del banco en tu navegador. Entra como siempre y, cuando veas tus productos, vuelve a la terminal: `bcol` ya puede consultarlos.
+Se abre la página del banco en tu navegador. Entra como siempre y, cuando veas tus productos, vuelve a la terminal: `bcol` ya puede consultarlos. Deja abierta esa pestaña mientras lo usas.
 
 > [!NOTE]
-> El banco cierra la sesión después de unos minutos sin uso. Cuando pase, ejecuta `bcol login` de nuevo.
+> El banco cierra la sesión después de unos minutos sin uso. Cuando pase, o si cierras la pestaña, ejecuta `bcol login` de nuevo.
+
+**Para actualizar,** repite el paso 1. Si la extensión también cambió, `bcol login` te pedirá que la recargues.
 
 ## Uso con un asistente
 
@@ -120,7 +122,7 @@ Inicia sesión con `bcol login` y pregunta, por ejemplo:
 |---|---|
 | `get_accounts` | Lista las cuentas con su saldo disponible |
 | `get_transactions` | Lista los movimientos de una cuenta entre dos fechas, con totales |
-| `session_status` | Indica si hay una sesión, sin consultar al banco |
+| `session_status` | Indica si tu navegador está conectado, sin consultar al banco |
 
 ## Uso en la terminal
 
@@ -130,8 +132,8 @@ Inicia sesión con `bcol login` y pregunta, por ejemplo:
 | `bcol balance` | Muestra los saldos sin revelar los números de cuenta |
 | `bcol accounts` | Lista los productos con su número completo y saldo |
 | `bcol transactions <cuenta>` | Lista los movimientos de los últimos 30 días |
-| `bcol status` | Muestra si hay una sesión guardada |
-| `bcol logout` | Borra la sesión guardada en este equipo |
+| `bcol status` | Muestra si tu navegador está conectado |
+| `bcol logout` | Desconecta tu navegador |
 | `bcol extension remove` | Borra la extensión de este equipo |
 
 Para indicar la cuenta bastan sus últimos 4 dígitos. Las fechas van como `2026-01-31`:
@@ -154,7 +156,7 @@ Un valor positivo es plata que entró, y uno negativo, plata que salió.
 | `0` | Todo bien |
 | `1` | Falló la consulta |
 | `2` | El comando está mal escrito |
-| `3` | No hay sesión o ya venció |
+| `3` | No hay sesión o ya terminó |
 
 ## Cómo funciona
 
@@ -162,26 +164,29 @@ Un valor positivo es plata que entró, y uno negativo, plata que salió.
 sequenceDiagram
     actor P as Tú
     participant C as bcol
-    participant B as Página del banco
     participant E as Extensión
+    participant B as Página del banco
     P->>C: bcol login
     C->>B: Abre la página en tu navegador
     P->>B: Escribes tu usuario y tu clave
     B-->>E: La página carga tus productos
-    E->>C: Entrega la sesión, sin salir de tu equipo
-    C->>B: Consulta saldos y movimientos
+    E->>C: Se conecta, dentro de tu equipo
+    C->>E: Pide saldos o movimientos
+    E->>B: Los consulta desde la pestaña
+    B-->>E: Responde
+    E-->>C: Entrega la respuesta
 ```
 
-La extensión solo observa las peticiones con las que la página carga tus productos, que ocurren después de que el banco te deja entrar. De ahí toma los datos que identifican la sesión y se los pasa a `bcol`, que los descarta si no ejecutaste `bcol login`.
+En las pruebas, el banco rechazó las consultas hechas por fuera de su página, así que `bcol` no lo contacta directamente. Cuando ya entraste, la extensión observa las peticiones con las que la página carga tus productos y hace las de `bcol` de la misma forma, desde esa pestaña. Para el banco, son una consulta más de su página.
 
-`bcol` se identifica ante el banco con su propio nombre. No imita un navegador ni intenta evadir bloqueos.
+La extensión solo sabe hacer dos consultas: tus cuentas y los movimientos de una de ellas. No atiende a `bcol` si no ejecutaste `bcol login`, y no automatiza el ingreso: las verificaciones del banco las haces tú.
 
 ## Seguridad y privacidad
 
-- **La sesión se guarda en tu equipo**, en `~/.local/state/bcol/session.json` (en Windows, `%LOCALAPPDATA%\bcol`). En macOS y Linux solo tu usuario puede leer ese archivo. Se borra con `bcol logout` o cuando el banco la rechaza.
-- **Trátala como una clave.** Mientras esté vigente, quien copie ese archivo podría usar tu sesión. No uses `bcol` en equipos compartidos.
+- **La sesión del banco no sale de tu navegador.** La extensión la tiene solo en memoria, y la olvida cuando cierras la pestaña, ejecutas `bcol logout` o pasan diez minutos sin uso.
+- **Mientras esté abierta, los programas de tu usuario pueden consultar tus cuentas.** `bcol` los atiende en un puerto local que exige una clave aleatoria, guardada en `~/.local/state/bcol/session.json` (en Windows, `%LOCALAPPDATA%\bcol`). En macOS y Linux solo tu usuario puede leer ese archivo. No uses `bcol` en equipos compartidos.
 - **El asistente ve lo que consulta.** Con el servidor MCP, los saldos y movimientos llegan al proveedor de tu asistente, por ejemplo Anthropic si usas Claude. Las descripciones pueden traer nombres de otras personas. De los números de cuenta solo se envían los últimos dígitos.
-- **La extensión pide lo mínimo:** ver las peticiones al dominio de la banca en línea y comunicarse con `bcol`. No lee ni modifica páginas.
+- **La extensión pide lo mínimo:** ver las peticiones de la banca en línea, hacer las suyas desde esa pestaña y comunicarse con `bcol`. No lee el formulario de ingreso, no modifica la página ni contacta otros servidores.
 
 Para reportar una vulnerabilidad, sigue las indicaciones de [SECURITY.md](SECURITY.md).
 
@@ -192,7 +197,7 @@ Es una versión **alfa**. Esto es lo que se ha comprobado:
 | Qué | Estado |
 |---|---|
 | Ingreso, consultas y servidor MCP contra un banco simulado | Probado en macOS, con Edge y Chromium |
-| Cuentas reales de Bancolombia | Falta validarlo |
+| Cuentas reales de Bancolombia | El ingreso funciona; falta validar las consultas |
 | Cuentas corrientes y tarjetas de crédito | Experimental |
 | Linux y Windows | Solo pruebas automáticas, sin navegador |
 
@@ -203,7 +208,9 @@ Compara siempre los resultados con la página o la app del banco. Si algo no coi
 | Qué ves | Qué hacer |
 |---|---|
 | `no session arrived` | Revisa que la extensión esté activa y que alcances a ver tus productos en la página del banco |
-| La extensión muestra un `!` | Ejecuta `bcol extension install` otra vez. Si dejas el cursor sobre el ícono, verás la causa |
+| `the extension in your browser is out of date` | Recárgala en la página de extensiones y repite el comando |
+| `the session ended` | El banco la cerró o cerraste su pestaña. Ejecuta `bcol login` |
+| La extensión muestra un `!` | Deja el cursor sobre el ícono para ver la causa. Si `bcol` no respondió, ejecuta `bcol extension install` |
 | `the bank's response is not JSON` | El banco puede estar en mantenimiento o bloqueando la consulta. Espera antes de intentarlo de nuevo |
 | `the format of the bank's response changed` | El banco cambió su API: abre un issue con el mensaje |
 | Tu asistente no encuentra `bcol` | En su configuración, reemplaza `bcol` por la ruta completa que muestra `which bcol` |

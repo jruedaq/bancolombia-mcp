@@ -26,7 +26,8 @@ impl Browser {
         }
     }
 
-    /// The page where unpacked extensions are loaded.
+    /// The page where unpacked extensions are loaded. Only macOS lets other
+    /// programs open it: elsewhere, browsers show a new tab instead.
     pub fn extensions_page(self) -> &'static str {
         match self {
             Self::Chrome | Self::Chromium => "chrome://extensions",

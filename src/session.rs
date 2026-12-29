@@ -1,126 +1,72 @@
-//! The banking session and its on-disk storage.
+//! How commands reach the browser where the customer is logged in.
+//!
+//! The bank's own session never leaves the browser. This module only stores
+//! what a command needs to find the process that the extension started, in a
+//! file that no other user can read.
 
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Write as _},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
     paths::Paths,
 };
 
-/// How long the bank keeps an idle session alive.
-///
-/// This is an estimate used for display only: whether a session still works is
-/// always decided by the bank's response.
-pub const IDLE_TIMEOUT: SignedDuration = SignedDuration::from_mins(6);
-
 const SESSION_FILE: &str = "session.json";
 const LOGIN_REQUEST_FILE: &str = "login-request";
-const FORMAT_VERSION: u32 = 1;
+const OUTDATED_EXTENSION_FILE: &str = "outdated-extension";
+const FORMAT_VERSION: u32 = 2;
 
-/// Headers that describe the browser or one particular request instead of the
-/// session. `bcol` sends its own rather than passing itself off as the browser.
-const UNRELATED_HEADERS: &[&str] = &[
-    "accept",
-    "accept-encoding",
-    "accept-language",
-    "cache-control",
-    "connection",
-    "content-length",
-    "content-type",
-    "dnt",
-    "host",
-    "message-id",
-    "origin",
-    "pragma",
-    "priority",
-    "referer",
-    "request-timestamp",
-    "te",
-    "user-agent",
-];
-
-/// What the bank needs to recognize the customer who logged in.
+/// The way to the extension while the customer is logged in.
 ///
-/// `Debug` shows header names but never their values.
+/// `Debug` never shows its secrets.
 #[derive(Debug, Clone)]
 pub struct Session {
-    captured_at: Timestamp,
-    last_used_at: Timestamp,
-    headers: BTreeMap<String, SecretString>,
-    cookies: SecretString,
+    opened_at: Timestamp,
+    port: u16,
+    greeting: SecretString,
+    password: SecretString,
 }
 
 impl Session {
-    pub fn new(headers: impl IntoIterator<Item = (String, String)>, cookies: String) -> Self {
-        let now = Timestamp::now();
+    /// Describes a process that serves commands on a local `port`.
+    pub fn new(port: u16) -> Self {
+        let secret = || Uuid::new_v4().to_string().into();
         Self {
-            captured_at: now,
-            last_used_at: now,
-            headers: headers
-                .into_iter()
-                .map(|(name, value)| (name.to_ascii_lowercase(), value.into()))
-                .collect(),
-            cookies: cookies.into(),
+            opened_at: Timestamp::now(),
+            port,
+            greeting: secret(),
+            password: secret(),
         }
     }
 
-    /// Extracts the session from the headers of a request made by the bank's
-    /// web app. Returns `None` if they carry no access token.
-    pub fn from_web_request(headers: impl IntoIterator<Item = (String, String)>) -> Option<Self> {
-        let mut cookies = String::new();
-        let mut kept = BTreeMap::new();
-        for (name, value) in headers {
-            let name = name.to_ascii_lowercase();
-            if name == "cookie" {
-                cookies = value;
-            } else if !is_unrelated(&name) {
-                kept.insert(name, value);
-            }
-        }
-        kept.get("authorization")
-            .is_some_and(|value| value.starts_with("Bearer "))
-            .then(|| Self::new(kept, cookies))
+    pub fn opened_at(&self) -> Timestamp {
+        self.opened_at
     }
 
-    pub fn captured_at(&self) -> Timestamp {
-        self.captured_at
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
-    pub fn headers(&self) -> impl Iterator<Item = (&str, &SecretString)> {
-        self.headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value))
+    /// What the process says first. Another program could be using the port by
+    /// now, but it would not know this.
+    pub fn greeting(&self) -> &str {
+        self.greeting.expose_secret()
     }
 
-    pub fn cookies(&self) -> &SecretString {
-        &self.cookies
+    /// What a command says to be served, which other users do not know.
+    pub fn password(&self) -> &str {
+        self.password.expose_secret()
     }
-
-    /// Time since the bank last accepted a request with this session.
-    pub fn idle_time(&self, now: Timestamp) -> SignedDuration {
-        now.duration_since(self.last_used_at)
-    }
-
-    /// Estimated time left before the bank drops the session, or `None` once
-    /// that moment has passed.
-    pub fn time_left(&self, now: Timestamp) -> Option<SignedDuration> {
-        let left = IDLE_TIMEOUT - self.idle_time(now);
-        left.is_positive().then_some(left)
-    }
-}
-
-fn is_unrelated(name: &str) -> bool {
-    UNRELATED_HEADERS.contains(&name) || name.starts_with("sec-") || name.starts_with(':')
 }
 
 /// Plain-text form of [`Session`]. Kept private so that secrets are only
@@ -128,24 +74,20 @@ fn is_unrelated(name: &str) -> bool {
 #[derive(Serialize, Deserialize)]
 struct StoredSession {
     version: u32,
-    captured_at: Timestamp,
-    last_used_at: Timestamp,
-    headers: BTreeMap<String, String>,
-    cookies: String,
+    opened_at: Timestamp,
+    port: u16,
+    greeting: String,
+    password: String,
 }
 
 impl From<&Session> for StoredSession {
     fn from(session: &Session) -> Self {
         Self {
             version: FORMAT_VERSION,
-            captured_at: session.captured_at,
-            last_used_at: session.last_used_at,
-            headers: session
-                .headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-            cookies: session.cookies.expose_secret().to_owned(),
+            opened_at: session.opened_at,
+            port: session.port,
+            greeting: session.greeting().to_owned(),
+            password: session.password().to_owned(),
         }
     }
 }
@@ -153,14 +95,10 @@ impl From<&Session> for StoredSession {
 impl From<StoredSession> for Session {
     fn from(stored: StoredSession) -> Self {
         Self {
-            captured_at: stored.captured_at,
-            last_used_at: stored.last_used_at,
-            headers: stored
-                .headers
-                .into_iter()
-                .map(|(name, value)| (name, value.into()))
-                .collect(),
-            cookies: stored.cookies.into(),
+            opened_at: stored.opened_at,
+            port: stored.port,
+            greeting: stored.greeting.into(),
+            password: stored.password.into(),
         }
     }
 }
@@ -194,8 +132,8 @@ impl SessionStore {
         match serde_json::from_slice::<StoredSession>(&contents) {
             Ok(stored) if stored.version == FORMAT_VERSION => Ok(Some(stored.into())),
             _ => {
-                tracing::warn!("discarding an unreadable session file");
-                self.clear()?;
+                tracing::debug!("discarding a session file from another version");
+                remove_if_exists(&path)?;
                 Ok(None)
             }
         }
@@ -207,39 +145,20 @@ impl SessionStore {
         self.write(&self.session_path(), &contents)
     }
 
-    /// Records that the bank just accepted a request, which restarts its idle
-    /// timer.
-    pub fn touch(&self, session: &Session) -> Result<()> {
-        if let Some(mut stored) = self.load_if_current(session)? {
-            stored.last_used_at = Timestamp::now();
-            self.save(&stored)?;
-        }
-        Ok(())
-    }
-
-    /// Deletes `session` because the bank no longer accepts it.
+    /// Deletes `session` unless another one replaced it, for example because
+    /// the customer logged in again.
     pub fn forget(&self, session: &Session) -> Result<()> {
-        if self.load_if_current(session)?.is_some() {
-            self.clear()?;
+        let stored = self.load()?;
+        if stored.is_some_and(|stored| stored.password() == session.password()) {
+            remove_if_exists(&self.session_path())?;
         }
         Ok(())
     }
 
-    /// Loads the stored session unless another one replaced `session` since it
-    /// was read, for example because the customer logged in again.
-    fn load_if_current(&self, session: &Session) -> Result<Option<Session>> {
-        let stored = self.load()?;
-        Ok(stored.filter(|stored| stored.captured_at == session.captured_at))
-    }
-
-    /// Deletes the stored session and reports whether there was one.
-    pub fn clear(&self) -> Result<bool> {
-        remove_if_exists(&self.session_path())
-    }
-
-    /// Accepts sessions from the browser until the returned guard is dropped or
-    /// `timeout` passes, whichever comes first.
+    /// Accepts the browser until the returned guard is dropped or `timeout`
+    /// passes, whichever comes first.
     pub fn expect_login(&self, timeout: Duration) -> Result<LoginRequest> {
+        remove_if_exists(&self.dir.join(OUTDATED_EXTENSION_FILE))?;
         let deadline = Timestamp::now()
             .saturating_add(timeout)
             .expect("the timeout is a plain duration");
@@ -248,7 +167,7 @@ impl SessionStore {
         Ok(LoginRequest { path })
     }
 
-    /// Whether someone is waiting for a session right now. The deadline covers
+    /// Whether someone is waiting for a login right now. The deadline covers
     /// the case of a process that was killed before it could clean up.
     pub fn is_expecting_login(&self) -> Result<bool> {
         let contents = read_if_exists(&self.dir.join(LOGIN_REQUEST_FILE))?;
@@ -256,6 +175,16 @@ impl SessionStore {
             .and_then(|contents| String::from_utf8(contents).ok())
             .and_then(|deadline| deadline.parse::<Timestamp>().ok())
             .is_some_and(|deadline| Timestamp::now() < deadline))
+    }
+
+    /// Lets whoever waits for a login know that this extension cannot
+    /// complete it.
+    pub fn report_outdated_extension(&self) -> Result<()> {
+        self.write(&self.dir.join(OUTDATED_EXTENSION_FILE), b"")
+    }
+
+    pub fn has_outdated_extension(&self) -> bool {
+        self.dir.join(OUTDATED_EXTENSION_FILE).exists()
     }
 
     /// Writes atomically, so a crash never leaves a half-written file and the
@@ -273,9 +202,9 @@ impl SessionStore {
     }
 }
 
-/// Keeps `bcol` ready to receive a session. See [`SessionStore::expect_login`].
+/// Keeps `bcol` ready for a login. See [`SessionStore::expect_login`].
 #[derive(Debug)]
-#[must_use = "sessions are rejected once this is dropped"]
+#[must_use = "the browser is rejected once this is dropped"]
 pub struct LoginRequest {
     path: PathBuf,
 }
@@ -296,11 +225,10 @@ fn read_if_exists(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn remove_if_exists(path: &Path) -> Result<bool> {
+fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(file_error(path, source)),
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(file_error(path, source)),
+        _ => Ok(()),
     }
 }
 
@@ -323,105 +251,34 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
-            .collect()
-    }
-
-    fn sample() -> Session {
-        Session::from_web_request(headers(&[
-            ("Authorization", "Bearer fake-token"),
-            ("Device-Id", "fake-device"),
-            ("Cookie", "sid=fake-cookie"),
-        ]))
-        .unwrap()
-    }
-
     fn store() -> (tempfile::TempDir, SessionStore) {
         let root = tempfile::tempdir().unwrap();
         let store = SessionStore::at(root.path().join("nested").join("bcol"));
         (root, store)
     }
 
-    fn exposed(session: &Session) -> Vec<(&str, &str)> {
-        session
-            .headers()
-            .map(|(name, value)| (name, value.expose_secret()))
-            .collect()
-    }
-
-    #[test]
-    fn keeps_the_session_and_leaves_the_browser_identity_out() {
-        let session = Session::from_web_request(headers(&[
-            ("Authorization", "Bearer fake-token"),
-            ("session-tracker", "fake-tracker"),
-            ("Cookie", "sid=fake-cookie"),
-            ("User-Agent", "Mozilla/5.0"),
-            ("sec-ch-ua", "\"Chromium\""),
-            ("Sec-Fetch-Mode", "cors"),
-            ("Origin", "https://bank.test"),
-            ("message-id", "fake-id"),
-            (":authority", "bank.test"),
-        ]))
-        .expect("there is a token");
-
-        assert_eq!(
-            exposed(&session),
-            [
-                ("authorization", "Bearer fake-token"),
-                ("session-tracker", "fake-tracker"),
-            ]
-        );
-        assert_eq!(session.cookies().expose_secret(), "sid=fake-cookie");
-    }
-
-    #[test]
-    fn a_request_without_a_token_is_not_a_session() {
-        for pairs in [
-            &[("Cookie", "sid=fake-cookie")][..],
-            &[("Authorization", "Basic fake")][..],
-        ] {
-            assert!(Session::from_web_request(headers(pairs)).is_none());
-        }
-    }
-
     #[test]
     fn round_trips_through_disk() {
         let (_root, store) = store();
-        let session = sample();
+        assert!(store.load().unwrap().is_none());
+        let session = Session::new(4321);
         store.save(&session).unwrap();
 
         let loaded = store.load().unwrap().expect("a session was saved");
 
-        assert_eq!(loaded.captured_at, session.captured_at);
-        assert_eq!(loaded.last_used_at, session.last_used_at);
-        assert_eq!(exposed(&loaded), exposed(&session));
-        assert_eq!(loaded.cookies().expose_secret(), "sid=fake-cookie");
-    }
-
-    #[test]
-    fn loading_without_a_file_is_not_an_error() {
-        let (_root, store) = store();
-        assert!(store.load().unwrap().is_none());
-    }
-
-    #[test]
-    fn clear_reports_whether_there_was_a_session() {
-        let (_root, store) = store();
-        store.save(&sample()).unwrap();
-
-        assert!(store.clear().unwrap());
-        assert!(!store.clear().unwrap());
-        assert!(store.load().unwrap().is_none());
+        assert_eq!(loaded.opened_at(), session.opened_at());
+        assert_eq!(loaded.port(), 4321);
+        assert_eq!(loaded.greeting(), session.greeting());
+        assert_eq!(loaded.password(), session.password());
+        assert_ne!(loaded.greeting(), loaded.password());
     }
 
     #[test]
     fn discards_files_it_cannot_read() {
-        for contents in ["not json", r#"{"version": 999}"#] {
+        // Version 1 stored the bank's own session, which must not stay there.
+        for contents in ["not json", r#"{"version": 1, "cookies": "fake"}"#] {
             let (_root, store) = store();
-            store.save(&sample()).unwrap();
+            store.save(&Session::new(1)).unwrap();
             fs::write(store.session_path(), contents).unwrap();
 
             assert!(store.load().unwrap().is_none(), "{contents}");
@@ -435,9 +292,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let (_root, store) = store();
-        store.save(&sample()).unwrap();
+        store.save(&Session::new(1)).unwrap();
         // Overwriting must not widen the permissions either.
-        store.save(&sample()).unwrap();
+        store.save(&Session::new(2)).unwrap();
 
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&store.session_path()), 0o600);
@@ -446,57 +303,26 @@ mod tests {
 
     #[test]
     fn debug_output_hides_secrets() {
-        let output = format!("{:?}", sample());
+        let session = Session::new(1);
 
-        assert!(output.contains("authorization"));
-        assert!(!output.contains("fake-"), "{output}");
+        let output = format!("{session:?}");
+
+        assert!(!output.contains(session.greeting()), "{output}");
+        assert!(!output.contains(session.password()), "{output}");
     }
 
     #[test]
-    fn touching_restarts_the_idle_timer() {
+    fn an_old_session_never_deletes_a_newer_one() {
         let (_root, store) = store();
-        let mut session = sample();
-        session.last_used_at -= SignedDuration::from_mins(5);
-        store.save(&session).unwrap();
-
-        store.touch(&session).unwrap();
-
-        let stored = store.load().unwrap().unwrap();
-        assert!(stored.last_used_at > session.last_used_at);
-    }
-
-    #[test]
-    fn an_old_session_never_affects_a_newer_one() {
-        let (_root, store) = store();
-        let mut old = sample();
-        old.captured_at -= SignedDuration::from_mins(5);
-        let newer = sample();
+        let (old, newer) = (Session::new(1), Session::new(1));
         store.save(&newer).unwrap();
 
-        store.touch(&old).unwrap();
         store.forget(&old).unwrap();
+        assert!(store.load().unwrap().is_some());
 
-        let stored = store.load().unwrap().unwrap();
-        assert_eq!(stored.captured_at, newer.captured_at);
-        assert_eq!(stored.last_used_at, newer.last_used_at);
-
-        // Nor does it bring back a session that was closed.
-        store.clear().unwrap();
-        store.touch(&old).unwrap();
+        store.forget(&newer).unwrap();
         assert!(store.load().unwrap().is_none());
-    }
-
-    #[test]
-    fn time_left_counts_from_the_last_use() {
-        let session = sample();
-        let start = session.last_used_at;
-
-        assert_eq!(session.time_left(start), Some(IDLE_TIMEOUT));
-        assert_eq!(
-            session.time_left(start + SignedDuration::from_mins(5)),
-            Some(SignedDuration::from_mins(1))
-        );
-        assert_eq!(session.time_left(start + IDLE_TIMEOUT), None);
+        store.forget(&newer).unwrap();
     }
 
     #[test]
@@ -511,5 +337,16 @@ mod tests {
 
         let _expired = store.expect_login(Duration::ZERO).unwrap();
         assert!(!store.is_expecting_login().unwrap());
+    }
+
+    #[test]
+    fn each_login_starts_without_old_reports() {
+        let (_root, store) = store();
+        store.report_outdated_extension().unwrap();
+        assert!(store.has_outdated_extension());
+
+        let _request = store.expect_login(Duration::from_secs(60)).unwrap();
+
+        assert!(!store.has_outdated_extension());
     }
 }

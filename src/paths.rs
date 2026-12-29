@@ -1,9 +1,9 @@
 //! Where files live on each platform.
 //!
-//! Every path derives from the home directory alone. The browser starts `bcol`
-//! to deliver the session, and graphical programs do not see the variables that
-//! a shell profile sets, such as `XDG_STATE_HOME`. Honoring those could leave
-//! both processes looking at different directories.
+//! Every path derives from the home directory alone. The browser also starts
+//! `bcol`, and graphical programs do not see the variables that a shell profile
+//! sets, such as `XDG_STATE_HOME`. Honoring those could leave both processes
+//! looking at different directories.
 
 use std::{
     env,

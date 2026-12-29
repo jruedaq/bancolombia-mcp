@@ -1,173 +1,157 @@
-//! HTTP client for the private API behind the bank's web app.
+//! Asks the extension to query the bank, and reads what the bank answers.
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
-use jiff::{ZonedDateTime, civil, tz};
-use reqwest::{
-    Method, RequestBuilder, Response, StatusCode, Url,
-    header::{self, HeaderMap, HeaderName, HeaderValue},
-    redirect,
-};
-use secrecy::ExposeSecret as _;
-use serde::{Serialize, de::DeserializeOwned};
+use jiff::{Timestamp, civil::Date, tz};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use uuid::Uuid;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::TcpStream,
+    time::timeout,
+};
 
 use crate::{
     error::{Error, Result},
     session::Session,
 };
 
-/// Identifies this program honestly, so the bank can tell its requests apart.
-const USER_AGENT: &str = concat!("bcol/", env!("CARGO_PKG_VERSION"));
-
 /// The bank's login page.
 pub const LOGIN_URL: &str = "https://svpersonas.apps.bancolombia.com/autenticacion";
 
-const API_URL: &str =
-    "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters";
+/// Longer than the 30 seconds that the extension waits for the bank.
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
 
-/// The address of the bank's API.
-///
-/// Debug builds can point elsewhere to run against a fake bank. Release builds
-/// ignore that variable, so nothing in the environment can redirect a real
-/// session to another host.
-pub fn api_url() -> Url {
-    #[cfg(debug_assertions)]
-    if let Some(url) = std::env::var("BCOL_TEST_API_URL")
-        .ok()
-        .and_then(|url| Url::parse(&url).ok())
-    {
-        return url;
-    }
-    Url::parse(API_URL).expect("the built-in address is valid")
-}
+/// The processes run on the same computer.
+const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Colombia has used UTC-5 all year round since 1993, so a fixed offset avoids
 /// depending on the system's time zone database.
-pub fn now_in_colombia() -> ZonedDateTime {
-    jiff::Timestamp::now().to_zoned_datetime(tz::offset(-5).to_time_zone())
+pub fn today_in_colombia() -> Date {
+    Timestamp::now()
+        .to_zoned_datetime(tz::offset(-5).to_time_zone())
+        .date()
 }
 
-pub fn today_in_colombia() -> civil::Date {
-    now_in_colombia().date()
+/// What the extension can request. Only it knows the addresses, so there is no
+/// way to ask for anything else.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "query", rename_all = "snake_case")]
+pub enum Query {
+    Accounts,
+    Transactions {
+        number: String,
+        #[serde(rename = "type")]
+        bank_type: String,
+        from: Date,
+        to: Date,
+        page: u32,
+    },
+    /// Which requests the web app made, to find out what the bank changed.
+    Activity,
 }
 
-/// Talks to the bank on behalf of a captured [`Session`].
+/// What a command sends to the process that the extension started.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Request {
+    pub password: String,
+    pub action: Action,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    Ask(Query),
+    Close,
+}
+
+/// What the bank answered, or why the extension could not ask.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Answer {
+    Response { status: u16, body: String },
+    Failure { failure: String },
+}
+
+/// Talks to the bank through the extension.
 #[derive(Debug)]
 pub struct BankClient {
-    http: reqwest::Client,
-    api: Url,
     session: Session,
 }
 
 impl BankClient {
-    pub fn new(session: Session, api: Url) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            // Following a redirect could hand the session headers to another host.
-            .redirect(redirect::Policy::none())
-            .https_only(api.scheme() == "https")
-            .build()
-            .map_err(Error::Network)?;
-        Ok(Self { http, api, session })
+    pub fn new(session: Session) -> Self {
+        Self { session }
     }
 
     pub fn session(&self) -> &Session {
         &self.session
     }
 
-    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let request = self.request(Method::GET, path)?;
-        send(request).await
-    }
-
-    pub async fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
-        let request = self.request(Method::POST, path)?.json(body);
-        send(request).await
-    }
-
-    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
-        let url = format!("{}{path}", self.api.as_str().trim_end_matches('/'));
-        Ok(self
-            .http
-            .request(method, url)
-            .headers(self.session_headers()?))
-    }
-
-    fn session_headers(&self) -> Result<HeaderMap> {
-        let mut headers = HeaderMap::new();
-        for (name, value) in self.session.headers() {
-            headers.insert(header_name(name)?, secret(name, value.expose_secret())?);
+    pub async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T> {
+        let answer = self.send(Action::Ask(query)).await?;
+        match serde_json::from_str(&answer).map_err(|_| Error::SessionEnded)? {
+            Answer::Response { status, body } => read(status, &body),
+            Answer::Failure { failure } => Err(Error::Unreachable(failure)),
         }
-        let cookies = self.session.cookies().expose_secret();
-        if !cookies.is_empty() {
-            headers.insert(header::COOKIE, secret("cookie", cookies)?);
+    }
+
+    /// Makes the extension forget the customer's session.
+    pub async fn close(&self) -> Result<()> {
+        self.send(Action::Close).await.map(drop)
+    }
+
+    /// Whether the extension is still there. Does not contact the bank.
+    pub async fn is_connected(&self) -> bool {
+        self.connect().await.is_some()
+    }
+
+    async fn send(&self, action: Action) -> Result<String> {
+        let password = self.session.password().to_owned();
+        let mut request =
+            serde_json::to_vec(&Request { password, action }).expect("a request always serializes");
+        request.push(b'\n');
+
+        let mut stream = self.connect().await.ok_or(Error::SessionEnded)?;
+        let exchange = async {
+            stream.write_all(&request).await?;
+            let mut answer = String::new();
+            stream.read_line(&mut answer).await?;
+            Ok::<_, std::io::Error>(answer)
+        };
+        match timeout(ANSWER_TIMEOUT, exchange).await {
+            Ok(Ok(answer)) if !answer.is_empty() => Ok(answer),
+            Ok(_) => Err(Error::SessionEnded),
+            Err(_) => Err(Error::Unreachable("the page did not answer".to_owned())),
         }
-        headers.insert(
-            header::ACCEPT,
-            HeaderValue::from_static("application/json, text/plain, */*"),
-        );
-        // The web app generates these two for every request.
-        headers.insert(
-            HeaderName::from_static("message-id"),
-            secret("message-id", &Uuid::new_v4().to_string())?,
-        );
-        headers.insert(
-            HeaderName::from_static("request-timestamp"),
-            secret("request-timestamp", &request_timestamp(&now_in_colombia()))?,
-        );
-        Ok(headers)
+    }
+
+    async fn connect(&self) -> Option<BufReader<TcpStream>> {
+        let greet = async {
+            let address = (Ipv4Addr::LOCALHOST, self.session.port());
+            let mut stream = BufReader::new(TcpStream::connect(address).await.ok()?);
+            let expected = format!("{}\n", self.session.greeting());
+            let mut greeting = String::new();
+            (&mut stream)
+                .take(expected.len() as u64)
+                .read_line(&mut greeting)
+                .await
+                .ok()?;
+            (greeting == expected).then_some(stream)
+        };
+        timeout(GREETING_TIMEOUT, greet).await.ok().flatten()
     }
 }
 
-async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
-    let response = request.send().await.map_err(Error::Network)?;
-    read(response).await
-}
-
-fn header_name(name: &str) -> Result<HeaderName> {
-    HeaderName::try_from(name).map_err(|_| invalid_header(name))
-}
-
-/// Builds a header value that `Debug` output and HTTP/2 compression tables
-/// treat as sensitive.
-fn secret(name: &str, value: &str) -> Result<HeaderValue> {
-    let mut value = HeaderValue::from_str(value).map_err(|_| invalid_header(name))?;
-    value.set_sensitive(true);
-    Ok(value)
-}
-
-fn invalid_header(name: &str) -> Error {
-    Error::InvalidHeader {
-        name: name.to_owned(),
+fn read<T: DeserializeOwned>(status: u16, body: &str) -> Result<T> {
+    tracing::debug!(status, "the bank answered");
+    if !(200..300).contains(&status) {
+        return Err(rejection(status, body));
     }
-}
-
-/// Formats a moment as the web app does, e.g. `2026-01-31 08:05:09:042`.
-fn request_timestamp(now: &ZonedDateTime) -> String {
-    format!(
-        "{}:{:03}",
-        now.strftime("%Y-%m-%d %H:%M:%S"),
-        now.millisecond()
-    )
-}
-
-async fn read<T: DeserializeOwned>(response: Response) -> Result<T> {
-    let status = response.status();
-    tracing::debug!(path = response.url().path(), %status, "the bank answered");
-    let body = response.text().await.map_err(Error::Network)?;
-    if !status.is_success() {
-        return Err(rejection(status, &body));
+    if serde_json::from_str::<serde::de::IgnoredAny>(body).is_err() {
+        return Err(Error::NotJson { status });
     }
-    if serde_json::from_str::<serde::de::IgnoredAny>(&body).is_err() {
-        return Err(Error::NotJson {
-            status: status.as_u16(),
-        });
-    }
-    let deserializer = &mut serde_json::Deserializer::from_str(&body);
+    let deserializer = &mut serde_json::Deserializer::from_str(body);
     serde_path_to_error::deserialize(deserializer).map_err(|error| Error::UnexpectedFormat {
         path: error.path().to_string(),
     })
@@ -182,14 +166,12 @@ const EXPIRED_FRAGMENTS: &[&str] = &[
     "unauthorized",
 ];
 
-fn rejection(status: StatusCode, body: &str) -> Error {
-    if status == StatusCode::UNAUTHORIZED {
-        return Error::SessionExpired;
+fn rejection(status: u16, body: &str) -> Error {
+    if status == 401 {
+        return Error::SessionEnded;
     }
     let Ok(body) = serde_json::from_str::<Value>(body) else {
-        return Error::NotJson {
-            status: status.as_u16(),
-        };
+        return Error::NotJson { status };
     };
     let message = rejection_message(&body);
     let lowercase = message.to_lowercase();
@@ -197,12 +179,9 @@ fn rejection(status: StatusCode, body: &str) -> Error {
         .iter()
         .any(|fragment| lowercase.contains(fragment))
     {
-        return Error::SessionExpired;
+        return Error::SessionEnded;
     }
-    Error::Rejected {
-        status: status.as_u16(),
-        message,
-    }
+    Error::Rejected { status, message }
 }
 
 /// Extracts the explanation meant for the customer. The bank nests it as a
@@ -231,26 +210,22 @@ fn rejection_message(body: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpListener,
+        thread,
+    };
+
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn formats_the_timestamp_like_the_web_app() {
-        let moment = civil::date(2026, 1, 31)
-            .at(8, 5, 9, 42_000_000)
-            .to_zoned_datetime(tz::offset(-5).to_time_zone())
-            .unwrap();
-
-        assert_eq!(request_timestamp(&moment), "2026-01-31 08:05:09:042");
-    }
 
     #[test]
     fn reads_the_explanation_nested_in_the_error() {
         let nested = json!({"title": "Atención", "description": "Intenta más tarde"});
         let body = json!({"errors": [{"reason": "BP001", "message": nested.to_string()}]});
 
-        let error = rejection(StatusCode::CONFLICT, &body.to_string());
+        let error = rejection(409, &body.to_string());
 
         assert!(
             matches!(&error, Error::Rejected { status: 409, message } if message == "Intenta más tarde"),
@@ -273,35 +248,36 @@ mod tests {
 
     #[test]
     fn recognizes_an_expired_session() {
-        assert!(matches!(
-            rejection(StatusCode::UNAUTHORIZED, "<html>"),
-            Error::SessionExpired
-        ));
+        assert!(matches!(rejection(401, "<html>"), Error::SessionEnded));
         let body = json!({"message": "Token inválido"}).to_string();
-        assert!(matches!(
-            rejection(StatusCode::FORBIDDEN, &body),
-            Error::SessionExpired
-        ));
+        assert!(matches!(rejection(403, &body), Error::SessionEnded));
     }
 
     #[test]
     fn a_block_page_is_not_mistaken_for_an_expired_session() {
         assert!(matches!(
-            rejection(StatusCode::FORBIDDEN, "<html>Access denied</html>"),
+            rejection(403, "<html>Access denied</html>"),
             Error::NotJson { status: 403 }
         ));
     }
 
-    #[test]
-    fn debug_output_hides_the_session() {
-        let session = Session::new(
-            [("authorization".to_owned(), "Bearer fake-token".to_owned())],
-            "sid=fake-cookie".to_owned(),
-        );
-        let client = BankClient::new(session, api_url()).unwrap();
+    #[tokio::test]
+    async fn trusts_only_the_process_that_knows_the_greeting() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = BankClient::new(Session::new(listener.local_addr().unwrap().port()));
+        let stranger = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&[b'x'; 200]).unwrap();
+            let mut received = Vec::new();
+            // Leaving without reading everything resets the connection.
+            let _ = stream.read_to_end(&mut received);
+            received
+        });
 
-        let output = format!("{client:?} {:?}", client.session_headers().unwrap());
+        let result = client.query::<Value>(Query::Accounts).await;
 
-        assert!(!output.contains("fake-"), "{output}");
+        assert!(matches!(result, Err(Error::SessionEnded)));
+        assert!(stranger.join().unwrap().is_empty());
+        assert!(!client.is_connected().await);
     }
 }

@@ -1,21 +1,15 @@
-//! Read-only queries to the bank with the stored session.
+//! Read-only queries to the bank through the browser.
 
 use jiff::civil::Date;
-use reqwest::Url;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, de};
-use serde_json::{Value, json};
 
 use crate::{
-    client::{BankClient, api_url},
+    client::{BankClient, Query},
     error::{Error, Result},
     model::{Account, AccountKind, AccountQuery, Period, Transaction, amount},
     session::SessionStore,
 };
-
-pub const ACCOUNTS_PATH: &str =
-    "/ch-ms-deposits/hybrid/accounts/customization/consolidated-balance";
-pub const TRANSACTIONS_PATH: &str = "/ch-ms-deposits/account/transactions";
 
 /// Keeps a misbehaving API from trapping us in an endless loop.
 const MAX_PAGES: u32 = 200;
@@ -28,7 +22,6 @@ const NO_RESULTS_FRAGMENTS: &[&str] = &["no tienes movimientos", "no encontrados
 #[derive(Debug, Clone)]
 pub struct Bank {
     store: SessionStore,
-    api: Url,
 }
 
 /// The movements of one account.
@@ -41,45 +34,63 @@ pub struct Statement {
 
 impl Bank {
     pub fn new(store: SessionStore) -> Self {
-        Self {
-            store,
-            api: api_url(),
-        }
+        Self { store }
     }
 
     pub async fn accounts(&self) -> Result<Vec<Account>> {
-        let client = self.connect()?;
+        let client = self.connect()?.ok_or(Error::NoSession)?;
         let result = fetch_accounts(&client).await;
-        self.settle(&client, result)
+        self.settle(&client, result).await
     }
 
     pub async fn statement(&self, account: &AccountQuery, period: Period) -> Result<Statement> {
-        let client = self.connect()?;
+        let client = self.connect()?.ok_or(Error::NoSession)?;
         let result = fetch_statement(&client, account, period).await;
-        self.settle(&client, result)
+        self.settle(&client, result).await
     }
 
-    fn connect(&self) -> Result<BankClient> {
-        let session = self.store.load()?.ok_or(Error::NoSession)?;
-        BankClient::new(session, self.api.clone())
-    }
-
-    /// Keeps the stored session in step with what the bank just said about it.
-    fn settle<T>(&self, client: &BankClient, result: Result<T>) -> Result<T> {
-        let updated = match &result {
-            Ok(_) => self.store.touch(client.session()),
-            Err(Error::SessionExpired) => self.store.forget(client.session()),
-            Err(_) => Ok(()),
+    /// Whether the browser is there to query the bank. Does not contact it.
+    pub async fn is_connected(&self) -> Result<bool> {
+        let Some(client) = self.connect()? else {
+            return Ok(false);
         };
-        if let Err(error) = updated {
-            tracing::warn!(%error, "could not update the stored session");
+        let connected = client.is_connected().await;
+        if !connected {
+            self.store.forget(client.session())?;
+        }
+        Ok(connected)
+    }
+
+    /// Makes the browser forget the session. Reports whether there was one.
+    pub async fn disconnect(&self) -> Result<bool> {
+        let Some(client) = self.connect()? else {
+            return Ok(false);
+        };
+        let closed = client.close().await.is_ok();
+        self.store.forget(client.session())?;
+        Ok(closed)
+    }
+
+    fn connect(&self) -> Result<Option<BankClient>> {
+        Ok(self.store.load()?.map(BankClient::new))
+    }
+
+    /// Disconnects from the browser if the bank no longer accepts the session,
+    /// so that the next login starts over.
+    async fn settle<T>(&self, client: &BankClient, result: Result<T>) -> Result<T> {
+        if matches!(result, Err(Error::SessionEnded)) {
+            // It may be gone already, which is the other way a session ends.
+            let _ = client.close().await;
+            if let Err(error) = self.store.forget(client.session()) {
+                tracing::warn!(%error, "could not delete the stored session");
+            }
         }
         result
     }
 }
 
 async fn fetch_accounts(client: &BankClient) -> Result<Vec<Account>> {
-    let response: AccountsResponse = client.get(ACCOUNTS_PATH).await?;
+    let response: AccountsResponse = client.query(Query::Accounts).await?;
     Ok(response.data.accounts.into_iter().map(Into::into).collect())
 }
 
@@ -106,8 +117,14 @@ async fn fetch_transactions(
     let mut transactions = Vec::new();
     let mut previous = Vec::new();
     for page in 1..=MAX_PAGES {
-        let request = transactions_request(account, period, page);
-        let batch = match client.post(TRANSACTIONS_PATH, &request).await {
+        let query = Query::Transactions {
+            number: account.number.clone(),
+            bank_type: account.bank_type.clone(),
+            from: period.from,
+            to: period.to,
+            page,
+        };
+        let batch = match client.query(query).await {
             Ok(TransactionsResponse { data }) => data.transactions,
             Err(Error::Rejected { message, .. }) if means_no_results(&message) => Vec::new(),
             Err(error) => return Err(error),
@@ -120,19 +137,6 @@ async fn fetch_transactions(
         previous = batch;
     }
     Err(Error::TooManyTransactions)
-}
-
-fn transactions_request(account: &Account, period: Period, page: u32) -> Value {
-    let format = |date: Date| date.strftime("%Y/%m/%d").to_string();
-    json!({
-        "account": {"number": account.number, "type": account.bank_type},
-        "pagination": {"key": page},
-        "filter": {
-            "dateFrom": format(period.from),
-            "dateTo": format(period.to),
-            "description": "",
-        },
-    })
 }
 
 fn means_no_results(message: &str) -> bool {
@@ -253,101 +257,59 @@ fn bank_date<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Date, D::Erro
 mod tests {
     use jiff::civil::date;
     use rust_decimal::dec;
-    use wiremock::{
-        Mock, MockServer, Request, ResponseTemplate,
-        matchers::{body_partial_json, header, method, path},
-    };
+    use serde_json::{Value, json};
 
     use super::*;
-    use crate::session::Session;
+    use crate::testing::FakeBrowser;
 
     const CHECKING: &str = "20000005678";
 
-    struct FakeBank {
-        server: MockServer,
-        store: SessionStore,
-        _dir: tempfile::TempDir,
+    type Response = (u16, Value);
+
+    /// Logs in to a bank with two accounts, where `pages` are the answers to
+    /// each search of transactions.
+    fn browser_with(pages: impl Into<Vec<Response>>) -> FakeBrowser {
+        let mut pages = pages.into().into_iter();
+        FakeBrowser::with_bank(move |question| match question["query"].as_str() {
+            Some("accounts") => accounts(),
+            _ => pages.next().expect("bcol asked for too many pages"),
+        })
     }
 
-    impl FakeBank {
-        async fn start() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let store = SessionStore::at(dir.path());
-            let session = Session::new(
-                [("authorization".to_owned(), "Bearer fake-token".to_owned())],
-                "sid=fake-cookie".to_owned(),
-            );
-            store.save(&session).unwrap();
-            Self {
-                server: MockServer::start().await,
-                store,
-                _dir: dir,
-            }
-        }
-
-        fn bank(&self) -> Bank {
-            Bank {
-                store: self.store.clone(),
-                api: self.server.uri().parse().unwrap(),
-            }
-        }
-
-        async fn january_of(&self, account: &str) -> Statement {
-            let january = Period {
-                from: date(2026, 1, 1),
-                to: date(2026, 1, 31),
-            };
-            let account = account.parse().unwrap();
-            self.bank().statement(&account, january).await.unwrap()
-        }
-
-        async fn serve_accounts(&self) {
-            Mock::given(method("GET"))
-                .and(path(ACCOUNTS_PATH))
-                .and(header("authorization", "Bearer fake-token"))
-                .and(header("cookie", "sid=fake-cookie"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "data": {"accounts": [
-                        {
-                            "type": "CUENTA_DE_AHORRO",
-                            "number": "10000001234",
-                            "name": "Cuenta de ahorros ",
-                            "currency": "COP",
-                            "balances": {"available": 1_234_567.89},
-                        },
-                        {
-                            "type": "CUENTA_CORRIENTE",
-                            "number": CHECKING,
-                            "name": "Cuenta corriente",
-                            "balances": {"available": 0},
-                        },
-                    ]},
-                })))
-                .mount(&self.server)
-                .await;
-        }
-
-        async fn serve_page(&self, page: u32, response: ResponseTemplate) {
-            Mock::given(method("POST"))
-                .and(path(TRANSACTIONS_PATH))
-                .and(body_partial_json(json!({"pagination": {"key": page}})))
-                .respond_with(response)
-                .mount(&self.server)
-                .await;
-        }
-
-        async fn requested_pages(&self) -> Vec<Value> {
-            let requests = self.server.received_requests().await.unwrap();
-            requests
-                .iter()
-                .filter(|request| request.url.path() == TRANSACTIONS_PATH)
-                .map(|request: &Request| request.body_json().unwrap())
-                .collect()
-        }
+    fn bank(browser: &FakeBrowser) -> Bank {
+        Bank::new(browser.store.clone())
     }
 
-    fn page(transactions: Value) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(json!({"data": {"transactions": transactions}}))
+    async fn january_of(account: &str, browser: &FakeBrowser) -> Statement {
+        let january = Period {
+            from: date(2026, 1, 1),
+            to: date(2026, 1, 31),
+        };
+        let account = account.parse().unwrap();
+        bank(browser).statement(&account, january).await.unwrap()
+    }
+
+    fn accounts() -> Response {
+        let accounts = json!([
+            {
+                "type": "CUENTA_DE_AHORRO",
+                "number": "10000001234",
+                "name": "Cuenta de ahorros ",
+                "currency": "COP",
+                "balances": {"available": 1_234_567.89},
+            },
+            {
+                "type": "CUENTA_CORRIENTE",
+                "number": CHECKING,
+                "name": "Cuenta corriente",
+                "balances": {"available": 0},
+            },
+        ]);
+        (200, json!({"data": {"accounts": accounts}}))
+    }
+
+    fn page(transactions: impl Into<Vec<Value>>) -> Response {
+        (200, json!({"data": {"transactions": transactions.into()}}))
     }
 
     fn movement(day: &str, description: &str, amount: f64, kind: &str) -> Value {
@@ -360,18 +322,14 @@ mod tests {
         })
     }
 
-    fn no_results() -> ResponseTemplate {
+    fn no_results() -> Response {
         let nested = json!({"description": "En este periodo no tienes movimientos."});
-        ResponseTemplate::new(409)
-            .set_body_json(json!({"errors": [{"message": nested.to_string()}]}))
+        (409, json!({"errors": [{"message": nested.to_string()}]}))
     }
 
     #[tokio::test]
     async fn lists_accounts() {
-        let fake = FakeBank::start().await;
-        fake.serve_accounts().await;
-
-        let accounts = fake.bank().accounts().await.unwrap();
+        let accounts = bank(&browser_with([])).accounts().await.unwrap();
 
         assert_eq!(accounts.len(), 2);
         assert_eq!(accounts[0].name, "Cuenta de ahorros");
@@ -382,18 +340,16 @@ mod tests {
 
     #[tokio::test]
     async fn follows_every_page_until_there_are_no_more_results() {
-        let fake = FakeBank::start().await;
-        fake.serve_accounts().await;
-        let first = json!([
-            movement("2026/01/31", "PAGO NOMINA", 3_000_000.0, "DEBITO"),
-            movement("2026/01/15", " COMPRA ", -45_900.5, "CREDITO"),
+        let browser = browser_with([
+            page([
+                movement("2026/01/31", "PAGO NOMINA", 3_000_000.0, "DEBITO"),
+                movement("2026/01/15", " COMPRA ", -45_900.5, "CREDITO"),
+            ]),
+            page([movement("2026/01/01", "RETIRO", -200_000.0, "CREDITO")]),
+            no_results(),
         ]);
-        let second = json!([movement("2026/01/01", "RETIRO", -200_000.0, "CREDITO")]);
-        fake.serve_page(1, page(first)).await;
-        fake.serve_page(2, page(second)).await;
-        fake.serve_page(3, no_results()).await;
 
-        let statement = fake.january_of("5678").await;
+        let statement = january_of("5678", &browser).await;
 
         let summary: Vec<_> = statement
             .transactions
@@ -408,98 +364,82 @@ mod tests {
                 (date(2026, 1, 1), "RETIRO", dec!(-200000)),
             ]
         );
-        let requests = fake.requested_pages().await;
-        assert_eq!(requests.len(), 3);
-        assert_eq!(
-            requests[0],
+        let search = |page: u32| {
             json!({
-                "account": {"number": CHECKING, "type": "CUENTA_CORRIENTE"},
-                "pagination": {"key": 1},
-                "filter": {
-                    "dateFrom": "2026/01/01",
-                    "dateTo": "2026/01/31",
-                    "description": "",
-                },
+                "query": "transactions",
+                "number": CHECKING,
+                "type": "CUENTA_CORRIENTE",
+                "from": "2026-01-01",
+                "to": "2026-01-31",
+                "page": page,
             })
+        };
+        let accounts = json!({"query": "accounts"});
+        assert_eq!(
+            browser.questions(),
+            [accounts, search(1), search(2), search(3)]
         );
     }
 
     #[tokio::test]
     async fn stops_when_the_bank_repeats_the_last_page() {
-        let fake = FakeBank::start().await;
-        fake.serve_accounts().await;
-        let only = json!([movement("2026/01/15", "COMPRA", -10.0, "CREDITO")]);
-        fake.serve_page(1, page(only.clone())).await;
-        fake.serve_page(2, page(only)).await;
+        let only = page([movement("2026/01/15", "COMPRA", -10.0, "CREDITO")]);
+        let browser = browser_with([only.clone(), only]);
 
-        let statement = fake.january_of("1234").await;
+        let statement = january_of("1234", &browser).await;
 
         assert_eq!(statement.transactions.len(), 1);
-        assert_eq!(fake.requested_pages().await.len(), 2);
     }
 
     #[tokio::test]
     async fn no_movements_is_not_an_error() {
-        let fake = FakeBank::start().await;
-        fake.serve_accounts().await;
-        fake.serve_page(1, no_results()).await;
+        let browser = browser_with([no_results()]);
 
-        let statement = fake.january_of("1234").await;
+        let statement = january_of("1234", &browser).await;
 
         assert!(statement.transactions.is_empty());
     }
 
     #[tokio::test]
-    async fn an_expired_session_is_deleted() {
-        let fake = FakeBank::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
-            .mount(&fake.server)
-            .await;
+    async fn an_expired_session_is_forgotten() {
+        let browser = FakeBrowser::with_bank(|_| (401, json!({})));
 
-        let error = fake.bank().accounts().await.unwrap_err();
+        let error = bank(&browser).accounts().await.unwrap_err();
 
-        assert!(matches!(error, Error::SessionExpired), "{error:?}");
+        assert!(matches!(error, Error::SessionEnded), "{error:?}");
         assert_eq!(error.exit_code(), 3);
-        assert!(fake.store.load().unwrap().is_none());
+        assert!(browser.was_dismissed());
+        assert!(browser.store.load().unwrap().is_none());
         assert!(matches!(
-            fake.bank().accounts().await,
+            bank(&browser).accounts().await,
             Err(Error::NoSession)
         ));
     }
 
     #[tokio::test]
     async fn other_failures_keep_the_session() {
-        let fake = FakeBank::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(502).set_body_json(json!({"message": "Intenta más tarde"})),
-            )
-            .mount(&fake.server)
-            .await;
+        let failure = json!({"message": "Intenta más tarde"});
+        let browser = FakeBrowser::with_bank(move |_| (502, failure.clone()));
 
-        let error = fake.bank().accounts().await.unwrap_err();
+        let error = bank(&browser).accounts().await.unwrap_err();
 
         assert!(matches!(error, Error::Rejected { status: 502, .. }));
-        assert!(fake.store.load().unwrap().is_some());
+        assert!(bank(&browser).is_connected().await.unwrap());
     }
 
     #[tokio::test]
     async fn format_changes_are_reported_without_personal_data() {
-        let fake = FakeBank::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "data": {"accounts": [{
-                    "type": "CUENTA_DE_AHORRO",
-                    "number": 10_000_001_234_u64,
-                    "name": "Cuenta",
-                    "balances": {"available": 1},
-                }]},
-            })))
-            .mount(&fake.server)
-            .await;
+        let browser = FakeBrowser::with_bank(|_| {
+            let account = json!({
+                "type": "CUENTA_DE_AHORRO",
+                "number": 10_000_001_234_u64,
+                "name": "Cuenta",
+                "balances": {"available": 1},
+            });
+            (200, json!({"data": {"accounts": [account]}}))
+        });
 
-        let error = fake.bank().accounts().await.unwrap_err();
+        let error = bank(&browser).accounts().await.unwrap_err();
 
         let text = format!("{error} {error:?}");
         assert!(text.contains("data.accounts[0].number"), "{text}");
@@ -507,17 +447,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redirects_are_not_followed() {
-        let fake = FakeBank::start().await;
-        let other = MockServer::start().await;
-        let redirect = ResponseTemplate::new(302).insert_header("location", other.uri());
-        Mock::given(method("GET"))
-            .respond_with(redirect)
-            .mount(&fake.server)
-            .await;
+    async fn disconnects_from_the_browser() {
+        let browser = browser_with([]);
+        let bank = bank(&browser);
 
-        assert!(fake.bank().accounts().await.is_err());
-        assert!(other.received_requests().await.unwrap().is_empty());
+        assert!(bank.is_connected().await.unwrap());
+        assert!(bank.disconnect().await.unwrap());
+
+        assert!(browser.was_dismissed());
+        assert!(!bank.is_connected().await.unwrap());
+        assert!(!bank.disconnect().await.unwrap());
     }
 
     #[test]

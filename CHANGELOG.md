@@ -8,4 +8,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `bcol` command to check accounts, balances and transactions, with table, JSON and CSV output.
 - Local MCP server with the `get_accounts`, `get_transactions` and `session_status` tools.
-- Extension for Chrome, Edge, Brave and Chromium that hands over the session after you log in on the bank's website.
+- Extension for Chrome, Edge, Brave and Chromium that makes the queries from the bank's own tab, after you log in there.

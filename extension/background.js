@@ -1,59 +1,250 @@
-// Hands the banking session over to the `bcol` command on this computer.
+// Lets the `bcol` command on this computer read the customer's accounts.
 //
-// It only observes the requests the bank's web app makes to load the
-// customer's own products, which happen after the login is complete. It never
-// sees the login form, changes a page, or contacts any server: the only place
-// it talks to is `bcol`, which ignores the message unless `bcol login` is
-// waiting for it.
+// The bank only answers its own web app. So, once the customer has logged in,
+// this extension makes the requests `bcol` needs from the tab where the bank
+// is open, with the headers the web app uses there. Those headers stay in
+// memory, and never leave the browser.
+//
+// It never reads the login form, changes a page, or contacts another server.
+// It serves `bcol` only after someone runs `bcol login`, and only with the
+// requests listed below.
 
 const NATIVE_HOST = "io.github.jruedaq.bcol";
-const CUSTOMER_DATA = {
-  urls: [
-    "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters/ch-ms-deposits/*",
+
+/** Changes along with the messages exchanged with `bcol`. */
+const PROTOCOL = 2;
+
+/** The bank ends idle sessions sooner than this. */
+const IDLE_LIMIT_MS = 10 * 60 * 1000;
+
+const DEPOSITS =
+  "https://canalpersonas-ext.apps.bancolombia.com/super-svp/api/v1/security-filters/ch-ms-deposits";
+const CUSTOMER_DATA = { urls: [`${DEPOSITS}/*`] };
+
+/** All that `bcol` can ask the bank for: method, path and body. */
+const REQUESTS = {
+  accounts: () => ["GET", "/hybrid/accounts/customization/consolidated-balance"],
+  transactions: ({ number, type, from, to, page }) => [
+    "POST",
+    "/account/transactions",
+    {
+      account: { number, type },
+      pagination: { key: page },
+      filter: {
+        dateFrom: from.replaceAll("-", "/"),
+        dateTo: to.replaceAll("-", "/"),
+        description: "",
+      },
+    },
   ],
 };
 
-/** Headers of the requests still waiting for an answer, by request ID. */
+/** Headers the browser writes by itself, besides those that start with `sec-`. */
+const BROWSER_HEADERS = new Set([
+  "accept-encoding",
+  "accept-language",
+  "cache-control",
+  "connection",
+  "content-length",
+  "dnt",
+  "host",
+  "origin",
+  "pragma",
+  "priority",
+  "referer",
+  "te",
+  "user-agent",
+]);
+
+/** Headers the web app writes anew for each request. */
+const FRESH_HEADERS = {
+  "message-id": () => crypto.randomUUID(),
+  // The time in Colombia, such as 2026-01-31 08:05:09:042.
+  "request-timestamp": () => {
+    const [day, time] = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().split("T");
+    return `${day} ${time.replace(".", ":").replace("Z", "")}`;
+  },
+};
+
+/** Requests of the web app still waiting for an answer, by request ID. */
 const pending = new Map();
 
+/** The addresses this extension is requesting, with the status of the answer. */
+const requesting = new Map();
+
+/** What was requested, without digits, to find out what the bank changed. */
+const activity = new Set();
+
+/** The last request the bank accepted: from which page, and with which headers. */
+let accepted;
+
+/** The connection with `bcol`, open from the login until the session ends. */
+let port;
+
+let idleTimer;
+
 chrome.webRequest.onSendHeaders.addListener(
-  ({ requestId, method, requestHeaders }) => {
-    if (method !== "OPTIONS") pending.set(requestId, requestHeaders);
+  ({ requestId, method, url, tabId, documentId, initiator, requestHeaders }) => {
+    // The requests of this extension already copy one of the web app.
+    if (method === "OPTIONS" || requesting.has(url)) return;
+    pending.set(requestId, { tabId, documentId, initiator, ...copy(requestHeaders) });
   },
   CUSTOMER_DATA,
-  // Without "extraHeaders" the browser leaves the cookies out.
+  // Without "extraHeaders" the browser does not mention the cookies.
   ["requestHeaders", "extraHeaders"],
 );
 
+chrome.webRequest.onHeadersReceived.addListener(({ method, url, statusCode }) => {
+  if (requesting.has(url)) requesting.set(url, statusCode);
+  const path = new URL(url).pathname.replaceAll(/\d/g, "#");
+  activity.add(`${method} ${path} ${statusCode}`);
+}, CUSTOMER_DATA);
+
 chrome.webRequest.onCompleted.addListener(({ requestId, statusCode }) => {
-  const headers = pending.get(requestId);
+  const request = pending.get(requestId);
   pending.delete(requestId);
   // An accepted request proves that its headers belong to a working session.
-  if (headers && statusCode >= 200 && statusCode < 300) deliver(headers);
+  if (!request || !isSuccess(statusCode)) return;
+  accepted = request;
+  waitForNext();
+  if (!port) connect();
 }, CUSTOMER_DATA);
 
 chrome.webRequest.onErrorOccurred.addListener(({ requestId }) => {
   pending.delete(requestId);
 }, CUSTOMER_DATA);
 
-async function deliver(headers) {
-  let reply;
-  try {
-    reply = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { headers });
-  } catch (error) {
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === accepted?.tabId) end();
+});
+
+/** Starts `bcol`, which only stays if someone ran `bcol login`. */
+function connect() {
+  let answered = false;
+  const opened = chrome.runtime.connectNative(NATIVE_HOST);
+  port = opened;
+  opened.onMessage.addListener(async ({ status, message, id, ...question }) => {
+    answered = true;
+    if (status) return update(status, message);
+    const answer = await ask(question);
+    if (answer && port === opened) opened.postMessage({ id, ...answer });
+  });
+  opened.onDisconnect.addListener(() => {
     // The browser reports here that `bcol` is missing or failed to start.
-    console.warn(error);
-    await show("!", "bcol did not answer. Run `bcol extension install` in your terminal.");
+    const cause = chrome.runtime.lastError?.message;
+    if (port !== opened) return;
+    end();
+    if (answered) return;
+    console.warn(cause);
+    show("!", "bcol did not answer. Run `bcol extension install` in your terminal.");
+  });
+  opened.postMessage({ protocol: PROTOCOL });
+}
+
+function update(status, message) {
+  if (status === "connected") {
+    show("✓", "bcol can read your accounts while the bank's tab stays open.");
     return;
   }
-  if (reply?.status === "saved") {
-    await show("✓", "bcol received your session. You can go back to your terminal.");
-  } else if (reply?.status === "error") {
-    await show("!", `bcol could not save the session: ${reply.message}`);
+  // Nobody ran `bcol login`, the session is over, or there was an error.
+  end();
+  if (status === "error") show("!", `bcol could not connect: ${message}`);
+}
+
+/** Returns the bank's answer, or nothing if its page is gone. */
+async function ask({ query, ...details }) {
+  if (!accepted) return;
+  const { credentials, headers } = accepted;
+  if (query === "activity") {
+    const body = { requests: [...activity], headers: Object.keys(headers), credentials };
+    return { status: 200, body: JSON.stringify(body) };
+  }
+  if (!Object.hasOwn(REQUESTS, query)) return { failure: `unknown query: ${query}` };
+
+  const [method, path, body] = REQUESTS[query](details);
+  const url = DEPOSITS + path;
+  const init = { method, credentials, headers: { ...headers } };
+  for (const [name, renew] of Object.entries(FRESH_HEADERS)) {
+    if (name in headers) init.headers[name] = renew();
+  }
+  if (body) {
+    init.headers["content-type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  requesting.set(url, undefined);
+  try {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: await pageOf(accepted),
+      func: fetchFromPage,
+      args: [url, init],
+    });
+    const status = result.status ?? requesting.get(url);
+    if (isSuccess(status)) waitForNext();
+    // Pages cannot read some rejections, such as those of a firewall.
+    else if (result.failure && status) return { status, body: "" };
+    return result;
+  } catch (error) {
+    console.warn(error);
+    end();
+    show("!", `bcol lost the bank's page: ${error.message}`);
+  } finally {
+    requesting.delete(url);
   }
 }
 
-async function show(badge, title) {
-  await chrome.action.setBadgeText({ text: badge });
-  await chrome.action.setTitle({ title });
+/** Finds the page that made a request. Those of its service worker have no tab. */
+async function pageOf({ tabId, documentId, initiator }) {
+  if (tabId >= 0) return { tabId, documentIds: [documentId] };
+  const tabs = await chrome.tabs.query({ url: `${initiator}/*` });
+  if (!tabs.length) throw new Error("its tab is closed");
+  return { tabId: tabs.at(-1).id };
+}
+
+/** Takes what the web app adds to its requests. The browser writes the rest. */
+function copy(requestHeaders) {
+  const headers = {};
+  let credentials = "omit";
+  for (const { name, value } of requestHeaders) {
+    const key = name.toLowerCase();
+    if (key === "cookie") credentials = "include";
+    else if (value === undefined || key.startsWith("sec-") || BROWSER_HEADERS.has(key)) continue;
+    else headers[key] = value;
+  }
+  return { credentials, headers };
+}
+
+function isSuccess(status) {
+  return status >= 200 && status < 300;
+}
+
+/** Runs in the bank's tab, so the request is one more of that page. */
+async function fetchFromPage(url, init) {
+  try {
+    const signal = AbortSignal.timeout(30_000);
+    const response = await fetch(url, { ...init, redirect: "error", signal });
+    return { status: response.status, body: await response.text() };
+  } catch (error) {
+    return { failure: String(error) };
+  }
+}
+
+/** Forgets the session unless the bank accepts another request soon enough. */
+function waitForNext() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(end, IDLE_LIMIT_MS);
+}
+
+/** Forgets the session. */
+function end() {
+  port?.disconnect();
+  port = undefined;
+  accepted = undefined;
+  activity.clear();
+  clearTimeout(idleTimer);
+  show("", chrome.runtime.getManifest().action.default_title);
+}
+
+function show(badge, title) {
+  chrome.action.setBadgeText({ text: badge });
+  chrome.action.setTitle({ title });
 }

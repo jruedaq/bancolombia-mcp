@@ -39,7 +39,7 @@ fn main() -> ExitCode {
 
 fn answer_browser(caller: &str) -> ExitCode {
     let store = Paths::discover().map(|paths| SessionStore::open(&paths));
-    match native_host::run(caller, &mut io::stdin(), &mut io::stdout(), &store) {
+    match native_host::run(caller, &mut io::stdin(), io::stdout(), store) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::warn!(%error, "could not answer the browser");

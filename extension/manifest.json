@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "bcol: Bancolombia connection (unofficial)",
   "short_name": "bcol",
-  "description": "Hands your Bancolombia session to the bcol command on this computer, only when you ask for it. Unofficial project.",
+  "description": "Lets the bcol command on this computer read your Bancolombia accounts, only when you ask for it. Unofficial project.",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2CrKosZAn+slivdM5l1pKvRPl6f2CdxOtuacbvx9fL1lCR3307szmFLAJG8KwHh3ULpCG4bey8NaREbI24TOpxvsEpH3E7iyPNP0GyfYR/R/1+G5DRfH1qC5vvP6NSR7hC5qm1E2yRd6/u8A+ZFCRe+KITm5RpYMvRLKHismtE4X+G+/Go847GS2mUJPMhzCApxu74mKU39/8+VdyNRBSXj9ghrsxR+awKHCwG/++PpcxK2/Dzwi+S7SUc6KhXrgujELhDUVVrKDClf9nxItcMD4hrZQSDZ4q4BkNe4GJfi7VXNoAH7bL4M7YApLWZeS2NB5fWADbw5IeSKWUDG3VwIDAQAB",
@@ -18,6 +18,6 @@
   "background": {
     "service_worker": "background.js"
   },
-  "permissions": ["nativeMessaging", "webRequest"],
+  "permissions": ["nativeMessaging", "scripting", "webRequest"],
   "host_permissions": ["https://*.apps.bancolombia.com/*"]
 }

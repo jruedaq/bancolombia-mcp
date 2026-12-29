@@ -3,7 +3,7 @@
 use std::{env, io, path::PathBuf, time::Duration};
 
 use clap::{Args, Parser, Subcommand};
-use jiff::{Timestamp, civil::Date};
+use jiff::civil::Date;
 
 use crate::{
     bank::Bank,
@@ -42,10 +42,10 @@ enum Command {
     /// List the transactions of an account
     Transactions(TransactionsArgs),
 
-    /// Show whether there is a saved session
+    /// Show whether your browser is connected
     Status,
 
-    /// Delete the session saved on this computer
+    /// Disconnect from your browser
     Logout,
 
     /// Connect your browser to bcol
@@ -128,8 +128,8 @@ impl Cli {
                 let statement = Bank::new(store).statement(&args.account, period).await?;
                 output::statement(&mut out, &statement, args.output.format)
             }
-            Command::Status => show_status(&store),
-            Command::Logout => log_out(&store),
+            Command::Status => show_status(&Bank::new(store)).await,
+            Command::Logout => log_out(&Bank::new(store)).await,
             Command::Extension(ExtensionCommand::Install { browser, open }) => {
                 install_extension(&paths, browser, &open)
             }
@@ -141,28 +141,36 @@ impl Cli {
 
 async fn log_in(paths: &Paths, store: SessionStore, args: &OpenArgs) -> Result<()> {
     let browser = extension::connected_browser(paths).ok_or(Error::ExtensionNotInstalled)?;
+    let bank = Bank::new(store.clone());
     // `bcol` may have been updated or moved since the extension was installed.
     extension::connect(paths, browser, &current_program()?)?;
-    if extension::write_files(paths)? {
-        println!(
-            "The extension was updated. Reload it in {} before you log in.\n",
-            browser.extensions_page()
-        );
+    let session = if extension::write_files(paths)? {
+        let page = browser.extensions_page();
+        Err(Error::ExtensionOutdated { page })
+    } else {
+        // The extension only connects again once the previous session is over.
+        bank.disconnect().await?;
+        login::receive_session(&store, browser, LOGIN_TIMEOUT, || {
+            let name = browser.name();
+            if !args.no_open && browser.open(LOGIN_URL).is_ok() {
+                println!("Opened the bank's website in {name}. Log in as usual.");
+            } else {
+                println!("Open this page in {name} and log in as usual:\n{LOGIN_URL}");
+            }
+            println!("Waiting for up to 5 minutes. Press Ctrl+C to cancel.");
+            Ok(())
+        })
+        .await
+    };
+    if let Err(Error::ExtensionOutdated { page }) = &session
+        && !args.no_open
+    {
+        // Only a convenience: the error already says where to go.
+        let _ = browser.open(page);
     }
+    session?;
 
-    login::receive_session(&store, LOGIN_TIMEOUT, || {
-        let name = browser.name();
-        if !args.no_open && browser.open(LOGIN_URL).is_ok() {
-            println!("Opened the bank's website in {name}. Log in as usual.");
-        } else {
-            println!("Open this page in {name} and log in as usual:\n{LOGIN_URL}");
-        }
-        println!("Waiting for up to 5 minutes. Press Ctrl+C to cancel.");
-        Ok(())
-    })
-    .await?;
-
-    let accounts = Bank::new(store).accounts().await?;
+    let accounts = bank.accounts().await?;
     println!("\nDone. Accounts found: {}.", accounts.len());
     if let Some(first) = Balance::of(&accounts).first() {
         println!(
@@ -170,32 +178,26 @@ async fn log_in(paths: &Paths, store: SessionStore, args: &OpenArgs) -> Result<(
             first.account
         );
     }
-    println!("The bank ends the session after a few minutes without use.");
-    Ok(())
-}
-
-fn show_status(store: &SessionStore) -> Result<()> {
-    let session = store.load()?.ok_or(Error::NoSession)?;
-    let now = Timestamp::now();
-    let Some(left) = session.time_left(now) else {
-        return Err(Error::SessionIdle {
-            minutes: session.idle_time(now).as_mins(),
-        });
-    };
     println!(
-        "There is a saved session. It expires in less than {} min unless you use it.",
-        left.as_mins() + 1
+        "Leave the bank's tab open: bcol works through it. \
+         The bank ends the session after a few minutes without use."
     );
     Ok(())
 }
 
-fn log_out(store: &SessionStore) -> Result<()> {
-    if store.clear()? {
-        println!(
-            "Deleted the session from this computer. It is still open in the browser: log out there too."
-        );
+async fn show_status(bank: &Bank) -> Result<()> {
+    if !bank.is_connected().await? {
+        return Err(Error::NoSession);
+    }
+    println!("Your browser is connected. Leave the bank's tab open to keep it that way.");
+    Ok(())
+}
+
+async fn log_out(bank: &Bank) -> Result<()> {
+    if bank.disconnect().await? {
+        println!("Disconnected from your browser. You are still logged in there: log out too.");
     } else {
-        println!("There was no saved session.");
+        println!("Your browser was not connected.");
     }
     Ok(())
 }
@@ -216,7 +218,8 @@ fn install_extension(paths: &Paths, browser: Option<Browser>, args: &OpenArgs) -
          Load it in {name}. You only need to do this once:\n\
          1. Open {page}\n\
          2. Turn on developer mode.\n\
-         3. Choose \"Load unpacked\" and select the folder.{hint}\n\n\
+         3. Choose \"Load unpacked\" and select the folder.{hint}\n\
+         If bcol is already on that page, reload it there instead.\n\n\
          Then run `bcol login`.",
         copied = if copied {
             ", and its path is on your clipboard"

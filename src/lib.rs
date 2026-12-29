@@ -17,3 +17,5 @@ pub mod native_host;
 pub mod output;
 pub mod paths;
 pub mod session;
+#[cfg(test)]
+mod testing;

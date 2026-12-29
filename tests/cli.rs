@@ -1,54 +1,39 @@
-//! Runs the real `bcol` binary against a fake bank. All data is made up.
+//! Runs the real `bcol` binary with a fake browser and bank. All data is made up.
 
 use std::{
     env, fs,
     io::{BufRead as _, BufReader, Write as _},
-    process::{Child, Command, Output, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use assert_cmd::{assert::OutputAssertExt as _, cargo::cargo_bin};
 use bancolombia_mcp::{
-    bank::{ACCOUNTS_PATH, TRANSACTIONS_PATH},
     extension,
+    native_host::{PROTOCOL, read_message, write_message},
     paths::Paths,
-    session::{Session, SessionStore},
+    session::SessionStore,
 };
 use predicates::{prelude::*, str::contains};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use wiremock::{
-    Mock, MockServer, ResponseTemplate,
-    matchers::{body_partial_json, header, method, path},
-};
 
-const TOKEN: &str = "Bearer fake-token";
-const COOKIES: &str = "sid=fake-cookie";
 const SAVINGS: &str = "10000001234";
 const CHECKING: &str = "20000005678";
 
-/// A computer with its own home directory, connected to a fake bank.
+type Response = (u16, Value);
+
+/// A computer with its own home directory.
 struct Computer {
     home: TempDir,
-    bank: MockServer,
 }
 
 impl Computer {
-    async fn new() -> Self {
+    fn new() -> Self {
         Self {
             home: tempfile::tempdir().unwrap(),
-            bank: MockServer::start().await,
         }
-    }
-
-    /// One with a saved session and a bank that answers everything.
-    async fn ready() -> Self {
-        let computer = Self::new().await;
-        computer.save_session();
-        computer.serve_accounts().await;
-        computer.serve_transactions().await;
-        computer
     }
 
     fn bcol(&self, args: &[&str]) -> Command {
@@ -56,7 +41,6 @@ impl Computer {
         command
             .args(args)
             .env("BCOL_TEST_HOME", self.home.path())
-            .env("BCOL_TEST_API_URL", self.bank.uri())
             .env("BCOL_LOG", "trace");
         command
     }
@@ -65,14 +49,87 @@ impl Computer {
         SessionStore::open(&Paths::under(self.home.path()))
     }
 
-    fn save_session(&self) {
-        let headers = [("authorization".to_owned(), TOKEN.to_owned())];
-        let session = Session::new(headers, COOKIES.to_owned());
-        self.store().save(&session).unwrap();
+    /// Opens a browser where the customer has just logged in to `bank`.
+    fn browser(&self, bank: fn(&Value) -> Response) -> Browser {
+        let _login = self.store().expect_login(Duration::from_secs(60)).unwrap();
+        let (browser, answer) = Browser::open(self, &json!({"protocol": PROTOCOL}), bank);
+        assert_eq!(answer, json!({"status": "connected"}));
+        browser
     }
 
-    async fn serve_accounts(&self) {
-        let accounts = json!({"data": {"accounts": [
+    /// Runs `bcol login` until it waits for the browser.
+    fn start_login(&self) -> Child {
+        let login = self
+            .bcol(&["login", "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.store().is_expecting_login().unwrap() {
+            assert!(Instant::now() < deadline, "bcol never waited for a login");
+            thread::sleep(Duration::from_millis(20));
+        }
+        login
+    }
+}
+
+/// A browser whose extension has started `bcol`. It closes when dropped.
+struct Browser {
+    host: Child,
+}
+
+impl Browser {
+    /// Returns what `bcol` answered to the first message of the extension.
+    fn open(computer: &Computer, hello: &Value, bank: fn(&Value) -> Response) -> (Self, Value) {
+        let mut host = computer
+            .bcol(&[&extension::origin()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = host.stdin.take().unwrap();
+        let mut output = host.stdout.take().unwrap();
+        write_message(&mut input, hello).unwrap();
+        let answer = read_message(&mut output).unwrap();
+        thread::spawn(move || {
+            // Dropping `input` at the end also stops `bcol`.
+            while let Ok(question) = read_message::<Value>(&mut output) {
+                if question["status"] == "closed" {
+                    return;
+                }
+                let (status, body) = bank(&question);
+                let body = body.to_string();
+                let answer = json!({"id": question["id"], "status": status, "body": body});
+                write_message(&mut input, &answer).unwrap();
+            }
+        });
+        (Self { host }, answer)
+    }
+
+    /// Whether `bcol` ends by itself.
+    fn is_dismissed(&mut self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(status) = self.host.try_wait().unwrap() {
+                return status.success();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.host.kill();
+        let _ = self.host.wait();
+    }
+}
+
+fn bank(question: &Value) -> Response {
+    let data = if question["query"] == "accounts" {
+        json!({"accounts": [
             {
                 "type": "CUENTA_DE_AHORRO",
                 "number": SAVINGS,
@@ -87,19 +144,10 @@ impl Computer {
                 "currency": "COP",
                 "balances": {"available": 50_000},
             },
-        ]}});
-        Mock::given(method("GET"))
-            .and(path(ACCOUNTS_PATH))
-            .and(header("authorization", TOKEN))
-            .and(header("cookie", COOKIES))
-            .respond_with(ResponseTemplate::new(200).set_body_json(accounts))
-            .mount(&self.bank)
-            .await;
-    }
-
-    async fn serve_transactions(&self) {
-        let pages = [
-            json!([
+        ]})
+    } else {
+        let transactions = match question["page"].as_u64().unwrap() {
+            1 => json!([
                 {
                     "transactionDate": "2026/01/31",
                     "description": "PAGO DE NOMINA",
@@ -114,96 +162,60 @@ impl Computer {
                     "type": "CREDITO",
                 },
             ]),
-            json!([{
+            2 => json!([{
                 "transactionDate": "2026/01/01",
                 "description": "RETIRO EN CAJERO",
                 "amount": -200_000,
                 "type": "CREDITO",
             }]),
-            json!([]),
-        ];
-        for (key, transactions) in (1..).zip(pages) {
-            let page = json!({"data": {"transactions": transactions}});
-            Mock::given(method("POST"))
-                .and(path(TRANSACTIONS_PATH))
-                .and(body_partial_json(json!({"pagination": {"key": key}})))
-                .respond_with(ResponseTemplate::new(200).set_body_json(page))
-                .mount(&self.bank)
-                .await;
-        }
-    }
-}
-
-/// Plays the part of the browser when the extension delivers a session.
-fn deliver_session(computer: &Computer) -> Value {
-    let message = json!({"headers": [
-        {"name": "Authorization", "value": TOKEN},
-        {"name": "Cookie", "value": COOKIES},
-        {"name": "User-Agent", "value": "Mozilla/5.0"},
-    ]})
-    .to_string();
-    let mut host = computer
-        .bcol(&[&extension::origin()])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = host.stdin.take().unwrap();
-    let length = u32::try_from(message.len()).unwrap();
-    input.write_all(&length.to_ne_bytes()).unwrap();
-    input.write_all(message.as_bytes()).unwrap();
-    let output = host.wait_with_output().unwrap();
-    assert!(output.status.success());
-    serde_json::from_slice(&output.stdout[4..]).unwrap()
-}
-
-fn assert_no_secrets(output: &Output) {
-    let shown = [&output.stdout[..], &output.stderr[..]].concat();
-    let shown = String::from_utf8(shown).unwrap();
-    assert!(!shown.contains("fake-"), "{shown}");
+            _ => json!([]),
+        };
+        json!({"transactions": transactions})
+    };
+    (200, json!({"data": data}))
 }
 
 #[cfg_attr(windows, ignore = "writes to the real registry")]
-#[tokio::test]
-async fn logs_in_through_the_browser_extension() {
-    let computer = Computer::new().await;
-    computer.serve_accounts().await;
+#[test]
+fn logs_in_through_the_browser_extension() {
+    let computer = Computer::new();
+    let hello = json!({"protocol": PROTOCOL});
     computer
         .bcol(&["login", "--no-open"])
         .assert()
         .code(1)
         .stderr(contains("bcol extension install"));
-
     computer
         .bcol(&["extension", "install", "--browser", "edge", "--no-open"])
         .assert()
         .success()
         .stdout(contains("edge://extensions").and(contains("clipboard").not()));
-    assert_eq!(deliver_session(&computer), json!({"status": "ignored"}));
+    let (_, answer) = Browser::open(&computer, &hello, bank);
+    assert_eq!(answer, json!({"status": "ignored"}));
 
-    let login = computer
-        .bcol(&["login", "--no-open"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !computer.store().is_expecting_login().unwrap() {
-        assert!(Instant::now() < deadline, "bcol never asked for a session");
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(deliver_session(&computer), json!({"status": "saved"}));
-
+    let login = computer.start_login();
+    let (mut browser, answer) = Browser::open(&computer, &hello, bank);
+    assert_eq!(answer, json!({"status": "connected"}));
     let output = login.wait_with_output().unwrap();
-    assert_no_secrets(&output);
+    let session = computer.store().load().unwrap().unwrap();
+    let shown = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+    for secret in [session.greeting(), session.password(), SAVINGS] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
     output
         .assert()
         .success()
         .stdout(contains("Microsoft Edge").and(contains("bcol transactions 1234")));
-    assert_eq!(deliver_session(&computer), json!({"status": "ignored"}));
     computer.bcol(&["status"]).assert().success();
 
+    // A new login replaces the previous one.
+    let login = computer.start_login();
+    assert!(browser.is_dismissed());
+    let (mut browser, _) = Browser::open(&computer, &hello, bank);
+    login.wait_with_output().unwrap().assert().success();
+
     computer.bcol(&["logout"]).assert().success();
+    assert!(browser.is_dismissed());
     computer.bcol(&["status"]).assert().code(3);
     computer
         .bcol(&["extension", "remove"])
@@ -212,20 +224,73 @@ async fn logs_in_through_the_browser_extension() {
         .stdout(contains("edge://extensions"));
 }
 
+#[cfg_attr(windows, ignore = "writes to the real registry")]
+#[test]
+fn asks_to_reload_an_outdated_extension() {
+    let computer = Computer::new();
+    computer
+        .bcol(&["extension", "install", "--browser", "edge", "--no-open"])
+        .assert()
+        .success();
+    let login = computer.start_login();
+
+    // The first version of the extension sent the headers of the bank's page.
+    let (mut browser, answer) = Browser::open(&computer, &json!({"headers": []}), bank);
+
+    assert_eq!(answer["status"], "error");
+    assert!(browser.is_dismissed());
+    login
+        .wait_with_output()
+        .unwrap()
+        .assert()
+        .code(1)
+        .stderr(contains("reload it in edge://extensions"));
+
+    // After updating `bcol`, there is no point in opening the bank's website.
+    let script = Paths::under(computer.home.path())
+        .extension_dir()
+        .join("background.js");
+    fs::write(script, "outdated").unwrap();
+    computer
+        .bcol(&["login", "--no-open"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(contains("reload it in edge://extensions"));
+}
+
+#[test]
+fn the_session_ends_with_the_browser() {
+    let computer = Computer::new();
+    let browser = computer.browser(bank);
+    computer.bcol(&["status"]).assert().success();
+
+    // It could also be killed, which leaves the session file behind.
+    drop(browser);
+
+    computer
+        .bcol(&["accounts"])
+        .assert()
+        .code(3)
+        .stderr(contains("bcol login"));
+    assert!(computer.store().load().unwrap().is_none());
+}
+
 /// Uses stand-ins for the programs of the desktop, to leave the real one alone.
 #[cfg(unix)]
-#[tokio::test]
-async fn copies_the_path_of_the_extension() {
+#[test]
+fn copies_the_path_of_the_extension() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let computer = Computer::new().await;
+    let computer = Computer::new();
     let programs = computer.home.path().join("programs");
     fs::create_dir(&programs).unwrap();
+    let copy = r#"cat > "$BCOL_TEST_HOME/copied""#;
     for (name, script) in [
         ("open", "exit"),
         ("xdg-open", "exit"),
-        ("pbcopy", "cat > \"$BCOL_TEST_HOME/copied\""),
-        ("wl-copy", "cat > \"$BCOL_TEST_HOME/copied\""),
+        ("pbcopy", copy),
+        ("wl-copy", copy),
     ] {
         let program = programs.join(name);
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -246,9 +311,10 @@ async fn copies_the_path_of_the_extension() {
     assert_eq!(copied, extension.to_str().unwrap());
 }
 
-#[tokio::test]
-async fn lists_accounts_in_every_format() {
-    let computer = Computer::ready().await;
+#[test]
+fn lists_accounts_in_every_format() {
+    let computer = Computer::new();
+    let _browser = computer.browser(bank);
 
     computer
         .bcol(&["accounts"])
@@ -268,7 +334,6 @@ async fn lists_accounts_in_every_format() {
         .bcol(&["balance", "--format", "json"])
         .output()
         .unwrap();
-    assert_no_secrets(&output);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         json!([
@@ -290,9 +355,10 @@ async fn lists_accounts_in_every_format() {
     );
 }
 
-#[tokio::test]
-async fn lists_every_page_of_movements() {
-    let computer = Computer::ready().await;
+#[test]
+fn lists_every_page_of_movements() {
+    let computer = Computer::new();
+    let _browser = computer.browser(bank);
     let range = ["--from", "2026-01-01", "--to", "2026-01-31"];
 
     computer
@@ -312,35 +378,32 @@ async fn lists_every_page_of_movements() {
         .stdout(contains("Net $2.787.499,50").and(contains('\u{1b}').not()));
 }
 
-#[tokio::test]
-async fn failures_have_their_own_exit_code() {
-    let computer = Computer::new().await;
+#[test]
+fn failures_have_their_own_exit_code() {
+    let computer = Computer::new();
     for wrong in [&["12"][..], &["1234", "--from", "2999-01-01"]] {
         computer
             .bcol(&[&["transactions"], wrong].concat())
             .assert()
             .code(2);
     }
-    computer
-        .bcol(&["accounts"])
-        .assert()
-        .code(3)
-        .stdout("")
-        .stderr(contains("bcol login"));
+    let accounts = |code: i32, explanation: &str| {
+        computer
+            .bcol(&["accounts"])
+            .assert()
+            .code(code)
+            .stdout("")
+            .stderr(contains(explanation));
+    };
+    accounts(3, "there is no active session");
 
-    computer.save_session();
-    computer.bcol(&["accounts"]).assert().code(1);
+    let browser = computer.browser(|_| (403, "<html>Access denied</html>".into()));
+    accounts(1, "HTTP 403");
+    drop(browser);
 
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(401))
-        .mount(&computer.bank)
-        .await;
-    computer
-        .bcol(&["accounts"])
-        .assert()
-        .code(3)
-        .stderr(contains("expired"));
-    assert!(computer.store().load().unwrap().is_none());
+    let mut browser = computer.browser(|_| (401, json!({})));
+    accounts(3, "the session ended");
+    assert!(browser.is_dismissed());
 }
 
 /// An assistant connected to `bcol mcp`.
@@ -402,9 +465,10 @@ impl Assistant {
     }
 }
 
-#[tokio::test]
-async fn serves_read_only_tools_over_mcp() {
-    let computer = Computer::ready().await;
+#[test]
+fn serves_read_only_tools_over_mcp() {
+    let computer = Computer::new();
+    let _browser = computer.browser(bank);
     let mut assistant = Assistant::connect(&computer);
 
     let tools = assistant.request("tools/list", json!({}));
@@ -437,17 +501,17 @@ async fn serves_read_only_tools_over_mcp() {
     assert_eq!(statement["net"], json!(2_787_499.5));
 
     let status = assistant.call("session_status", json!({}));
-    assert_eq!(status["structuredContent"]["status"], "active");
+    assert_eq!(status["structuredContent"], json!({"connected": true}));
     assistant.disconnect();
 }
 
-#[tokio::test]
-async fn mcp_tells_the_assistant_how_to_recover() {
-    let computer = Computer::new().await;
+#[test]
+fn mcp_tells_the_assistant_how_to_recover() {
+    let computer = Computer::new();
     let mut assistant = Assistant::connect(&computer);
 
     let status = assistant.call("session_status", json!({}));
-    assert_eq!(status["structuredContent"]["status"], "none");
+    assert_eq!(status["structuredContent"], json!({"connected": false}));
 
     let accounts = assistant.call("get_accounts", json!({}));
     assert_eq!(accounts["isError"], true);

@@ -10,12 +10,12 @@ If you think someone used your session or your password, contact the bank first 
 
 ## What counts as a vulnerability
 
-- The session, the token or the cookies show up in the output, in the logs, or in a file that other users of the computer can read.
-- Session data is sent anywhere other than the bank.
-- `bcol` saves a session when nobody ran `bcol login`.
+- The bank's token or cookies leave the browser, or show up in any output, log or file.
+- Anyone but the user can query the bank through `bcol`, such as another user of the computer or a website.
+- The extension serves `bcol` when nobody ran `bcol login`, or requests anything other than accounts and transactions.
 - The MCP server reveals a full account number, or allows anything beyond checking accounts.
 
 ## What is out of scope
 
-- A computer that is already compromised. A program running as your user can read the saved session, just as it could read your browser's data.
+- A computer that is already compromised. While the session is open, a program running as your user can check your accounts through `bcol`, just as it could read your browser's data.
 - Changes or blocks in the bank's website and API.

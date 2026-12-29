@@ -64,7 +64,7 @@ pub fn write_files(paths: &Paths) -> Result<bool> {
 pub fn connect(paths: &Paths, browser: Browser, program: &Path) -> Result<()> {
     let manifest = json!({
         "name": HOST_NAME,
-        "description": "Receives the Bancolombia session for the bcol command",
+        "description": "Connects the bcol command with the browser",
         "path": program,
         "type": "stdio",
         "allowed_origins": [origin()],

@@ -29,7 +29,6 @@ clap = { version = "4.6.10", features = ["derive"] }
 comfy-table = "8.0.1"
 csv = "1.4.0"
 jiff = { version = "1.1", features = ["serde"] }
-reqwest = { version = "0.13", features = ["json"] }
 rmcp = { version = "3.17.1", features = ["server", "macros", "transport-io", "schemars"] }
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
 secrecy = "0.10"
@@ -38,7 +37,7 @@ serde_json = "1"
 serde_path_to_error = "0.1.20"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt", "signal", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 uuid = { version = "1", features = ["v4"] }
@@ -47,7 +46,6 @@ uuid = { version = "1", features = ["v4"] }
 assert_cmd = "2.2.2"
 predicates = "3.1.4"
 rust_decimal = { version = "1.43.0", default-features = false, features = ["macros"] }
-wiremock = "0.6"
 
 # Skip the debug info of dependencies to keep local builds and CI fast.
 [profile.dev]

@@ -13,11 +13,8 @@ pub enum Error {
     #[error("there is no active session; run `bcol login`")]
     NoSession,
 
-    #[error("the session expired; run `bcol login` to start a new one")]
-    SessionExpired,
-
-    #[error("the session was idle for {minutes} min and must have expired; run `bcol login`")]
-    SessionIdle { minutes: i64 },
+    #[error("the session ended; run `bcol login` to start a new one")]
+    SessionEnded,
 
     #[error(
         "no session arrived; check that the extension is on \
@@ -31,11 +28,14 @@ pub enum Error {
     #[error("no browser is connected yet; run `bcol extension install`")]
     ExtensionNotInstalled,
 
+    #[error("the extension in your browser is out of date; reload it in {page} and try again")]
+    ExtensionOutdated { page: &'static str },
+
     #[error("could not find Chrome, Edge, Brave or Chromium; choose one with `--browser`")]
     NoSupportedBrowser,
 
-    #[error("could not reach the bank")]
-    Network(#[source] reqwest::Error),
+    #[error("the browser could not query the bank ({0})")]
+    Unreachable(String),
 
     #[error("the bank rejected the request (HTTP {status}): {message}")]
     Rejected { status: u16, message: String },
@@ -50,9 +50,6 @@ pub enum Error {
     /// quote the offending value, which may be an account number.
     #[error("the format of the bank's response changed at `{path}`")]
     UnexpectedFormat { path: String },
-
-    #[error("the saved session has a value that cannot be sent (`{name}`)")]
-    InvalidHeader { name: String },
 
     #[error("no account ends in `{query}`; check `bcol accounts`")]
     AccountNotFound { query: String },
@@ -94,7 +91,7 @@ impl Error {
     /// logging in again solves it, so scripts can tell that case apart.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::NoSession | Self::SessionExpired | Self::SessionIdle { .. } => 3,
+            Self::NoSession | Self::SessionEnded => 3,
             Self::AccountTooShort | Self::InvalidPeriod { .. } => 2,
             _ => 1,
         }

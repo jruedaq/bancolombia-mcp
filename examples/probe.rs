@@ -6,9 +6,10 @@
 //! cargo run --example probe
 //! ```
 //!
-//! The report lists field names, types, counts and signs. The only values it
-//! prints are upper-case codes such as `CUENTA_DE_AHORRO`, and pagination
-//! numbers.
+//! The report lists the addresses that the bank's website requests, the names of
+//! its headers, and the names, types, counts and signs of the fields it gets.
+//! The only values it prints are upper-case codes such as `CUENTA_DE_AHORRO`,
+//! and pagination numbers.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,8 +18,7 @@ use std::{
 };
 
 use bancolombia_mcp::{
-    bank::{ACCOUNTS_PATH, TRANSACTIONS_PATH},
-    client::{BankClient, api_url, today_in_colombia},
+    client::{BankClient, Query, today_in_colombia},
     error::Error,
     paths::Paths,
     session::SessionStore,
@@ -32,13 +32,21 @@ const DAYS: i64 = 90;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = SessionStore::open(&Paths::discover()?);
-    let session = store.load()?.ok_or(Error::NoSession)?;
-    let names: Vec<_> = session.headers().map(|(name, _)| name).collect();
-    println!("session headers: {}", names.join(" "));
+    let client = BankClient::new(store.load()?.ok_or(Error::NoSession)?);
+    let accounts = client.query::<Value>(Query::Accounts).await;
+    // Afterwards, to include how the bank answered to the extension.
+    let activity: Value = client.query(Query::Activity).await?;
+    println!("== activity ==\n{activity:#}");
 
-    let client = BankClient::new(session, api_url())?;
-    let accounts: Value = client.get(ACCOUNTS_PATH).await?;
-    println!("\n== accounts ==\n{}", shape(&accounts, 0));
+    println!("\n== accounts ==");
+    let accounts = match accounts {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            println!("{}", mask_digits(&error.to_string()));
+            return Ok(());
+        }
+    };
+    println!("{}", shape(&accounts, 0));
 
     let mut described = BTreeSet::new();
     for account in accounts["data"]["accounts"]
@@ -48,28 +56,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let kind = account["type"].as_str().unwrap_or_default();
         if described.insert(kind) {
-            describe_transactions(&client, &account["number"], kind).await;
+            let number = account["number"].as_str().unwrap_or_default();
+            describe_transactions(&client, number, kind).await;
         }
     }
     Ok(())
 }
 
-async fn describe_transactions(client: &BankClient, number: &Value, kind: &str) {
+async fn describe_transactions(client: &BankClient, number: &str, kind: &str) {
     println!("\n== transactions of {} ==", code_or_mask(kind));
     let to = today_in_colombia();
     let from = to.saturating_sub(DAYS.days());
     let mut previous = None;
     for key in 1..=MAX_PAGES {
-        let body = json!({
-            "account": {"number": number, "type": kind},
-            "pagination": {"key": key},
-            "filter": {
-                "dateFrom": from.strftime("%Y/%m/%d").to_string(),
-                "dateTo": to.strftime("%Y/%m/%d").to_string(),
-                "description": "",
-            },
-        });
-        let page: Value = match client.post(TRANSACTIONS_PATH, &body).await {
+        let query = Query::Transactions {
+            number: number.to_owned(),
+            bank_type: kind.to_owned(),
+            from,
+            to,
+            page: key,
+        };
+        let page: Value = match client.query(query).await {
             Ok(page) => page,
             Err(error) => {
                 println!("page {key}: {}", mask_digits(&error.to_string()));
