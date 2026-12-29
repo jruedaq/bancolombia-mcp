@@ -7,6 +7,7 @@ pub mod bank;
 pub mod browser;
 pub mod cli;
 pub mod client;
+pub mod clipboard;
 pub mod error;
 pub mod extension;
 pub mod login;

@@ -1,6 +1,7 @@
 //! Runs the real `bcol` binary against a fake bank. All data is made up.
 
 use std::{
+    env, fs,
     io::{BufRead as _, BufReader, Write as _},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -177,7 +178,7 @@ async fn logs_in_through_the_browser_extension() {
         .bcol(&["extension", "install", "--browser", "edge", "--no-open"])
         .assert()
         .success()
-        .stdout(contains("edge://extensions"));
+        .stdout(contains("edge://extensions").and(contains("clipboard").not()));
     assert_eq!(deliver_session(&computer), json!({"status": "ignored"}));
 
     let login = computer
@@ -209,6 +210,40 @@ async fn logs_in_through_the_browser_extension() {
         .assert()
         .success()
         .stdout(contains("edge://extensions"));
+}
+
+/// Uses stand-ins for the programs of the desktop, to leave the real one alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn copies_the_path_of_the_extension() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let computer = Computer::new().await;
+    let programs = computer.home.path().join("programs");
+    fs::create_dir(&programs).unwrap();
+    for (name, script) in [
+        ("open", "exit"),
+        ("xdg-open", "exit"),
+        ("pbcopy", "cat > \"$BCOL_TEST_HOME/copied\""),
+        ("wl-copy", "cat > \"$BCOL_TEST_HOME/copied\""),
+    ] {
+        let program = programs.join(name);
+        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = env::var_os("PATH").unwrap();
+    let path = env::join_paths([programs].into_iter().chain(env::split_paths(&path))).unwrap();
+
+    computer
+        .bcol(&["extension", "install", "--browser", "edge"])
+        .env("PATH", path)
+        .assert()
+        .success()
+        .stdout(contains("its path is on your clipboard"));
+
+    let copied = fs::read_to_string(computer.home.path().join("copied")).unwrap();
+    let extension = Paths::under(computer.home.path()).extension_dir();
+    assert_eq!(copied, extension.to_str().unwrap());
 }
 
 #[tokio::test]

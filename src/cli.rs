@@ -9,6 +9,7 @@ use crate::{
     bank::Bank,
     browser::{self, Browser},
     client::{LOGIN_URL, today_in_colombia},
+    clipboard,
     error::{Error, Result},
     extension, login, mcp,
     model::{AccountQuery, Balance, Period},
@@ -208,19 +209,25 @@ fn install_extension(paths: &Paths, browser: Option<Browser>, args: &OpenArgs) -
     extension::connect(paths, browser, &current_program()?)?;
 
     let dir = paths.extension_dir();
+    let copied = !args.no_open && clipboard::copy(&dir.display().to_string());
     println!(
-        "The extension is in this folder:\n\
+        "The extension is in this folder{copied}:\n\
          {dir}\n\n\
          Load it in {name}. You only need to do this once:\n\
          1. Open {page}\n\
          2. Turn on developer mode.\n\
          3. Choose \"Load unpacked\" and select the folder.{hint}\n\n\
          Then run `bcol login`.",
+        copied = if copied {
+            ", and its path is on your clipboard"
+        } else {
+            ""
+        },
         dir = dir.display(),
         name = browser.name(),
         page = browser.extensions_page(),
         hint = if cfg!(target_os = "macos") {
-            "\n   If you cannot see it, press Cmd+Shift+G and paste the path."
+            "\n   It is hidden: press Cmd+Shift+G there and paste the path."
         } else {
             ""
         },
