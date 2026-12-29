@@ -14,7 +14,7 @@ Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con
 
 - **Solo lectura.** Muestra productos, saldos y movimientos. No puede transferir, pagar ni cambiar nada.
 - **Tu clave no pasa por aquí.** Inicias sesión en la página del banco, con tu navegador de siempre.
-- **Todo queda en tu equipo.** No hay servidores intermedios ni telemetría.
+- **Sin intermediarios.** `bcol` consulta al banco desde tu equipo: no hay servidores propios ni telemetría. Si lo usas con un asistente, su proveedor sí recibe lo que consultes.
 
 > [!IMPORTANT]
 > Este es un proyecto personal y **no oficial**: no está afiliado a Bancolombia ni cuenta con su aprobación. Usa la API interna de su página web, que puede cambiar o bloquearse sin aviso. Revisa los términos del banco antes de usarlo; lo usas bajo tu responsabilidad.
