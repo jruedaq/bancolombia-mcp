@@ -152,7 +152,7 @@ impl Server {
 
 #[tool_handler(
     name = "bancolombia-mcp",
-    instructions = "Read-only access to the user's own Bancolombia accounts (Colombia). \
+    instructions = "Balances and movements of the user's own Bancolombia accounts (Colombia). \
         Unofficial project, not affiliated with the bank. Amounts are in the currency of each \
         account, usually Colombian pesos (COP). Call get_accounts first to learn how to refer to \
         each account. Sessions last a few minutes: when there is none, ask the user to run \

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="bancolombia-mcp: tus cuentas y movimientos en tu asistente de inteligencia artificial y en tu terminal. Proyecto no oficial, de solo lectura." width="100%">
+  <img src="assets/banner.svg" alt="bancolombia-mcp: tus cuentas y movimientos en tu asistente de inteligencia artificial y en tu terminal. Proyecto no oficial y open source." width="100%">
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
 
 Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con [MCP](https://modelcontextprotocol.io), o directamente en la terminal con el comando `bcol`.
 
-- **Solo lectura.** Muestra productos, saldos y movimientos. No puede transferir, pagar ni cambiar nada.
+- **Open source.** Puedes usarlo, revisar el código, modificarlo y aportar, con licencia [MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE).
 - **Tu clave no pasa por aquí.** Inicias sesión en la página del banco, con tu navegador de siempre.
 - **Sin intermediarios.** `bcol` consulta al banco desde tu equipo: no hay servidores propios ni telemetría. Si lo usas con un asistente, su proveedor sí recibe lo que consultes.
 

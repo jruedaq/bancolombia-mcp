@@ -19,7 +19,7 @@ use crate::{
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Consulta tus cuentas de Bancolombia. Proyecto no oficial y de solo lectura.
+/// Consulta tus cuentas de Bancolombia. Proyecto no oficial y open source.
 #[derive(Debug, Parser)]
 #[command(name = "bcol", version, disable_help_subcommand = true)]
 pub struct Cli {

@@ -1,4 +1,4 @@
-//! Unofficial, read-only access to Bancolombia's personal online banking.
+//! Unofficial access to Bancolombia's personal online banking.
 //!
 //! This library backs the `bcol` command. Its API follows the needs of that
 //! command and may change in any release.
