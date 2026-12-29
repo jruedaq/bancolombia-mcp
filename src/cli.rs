@@ -1,6 +1,6 @@
 //! The commands of `bcol`.
 
-use std::{env, io, path::PathBuf, time::Duration};
+use std::{env, fmt::Display, io, path::PathBuf, time::Duration};
 
 use clap::{Args, Parser, Subcommand};
 use jiff::civil::Date;
@@ -116,21 +116,23 @@ impl Cli {
         match self.command {
             Command::Login(args) => log_in(&paths, store, &args).await,
             Command::Accounts(args) => {
-                let accounts = Bank::new(store).accounts().await?;
-                output::accounts(&mut out, &accounts, args.format)
+                let products = Bank::new(store).products().await?;
+                output::accounts(&mut out, &products.accounts, args.format)?;
+                show_note(products.note());
+                Ok(())
             }
             Command::Balance(args) => {
-                let accounts = Bank::new(store).accounts().await?;
-                output::balances(&mut out, &Balance::of(&accounts), args.format)
+                let products = Bank::new(store).products().await?;
+                let balances = Balance::of(&products.accounts);
+                output::balances(&mut out, &balances, args.format)?;
+                show_note(products.note());
+                Ok(())
             }
             Command::Transactions(args) => {
                 let period = Period::new(args.from, args.to, today_in_colombia())?;
                 let statement = Bank::new(store).statement(&args.account, period).await?;
                 output::statement(&mut out, &statement, args.output.format)?;
-                if let Some(note) = statement.note {
-                    // Apart from the results, which another program could be reading.
-                    eprintln!("{note}");
-                }
+                show_note(statement.note);
                 Ok(())
             }
             Command::Status => show_status(&Bank::new(store)).await,
@@ -141,6 +143,13 @@ impl Cli {
             Command::Extension(ExtensionCommand::Remove) => remove_extension(&paths),
             Command::Mcp => mcp::serve(store).await,
         }
+    }
+}
+
+/// Prints it apart from the results, which another program could be reading.
+fn show_note(note: Option<impl Display>) {
+    if let Some(note) = note {
+        eprintln!("{note}");
     }
 }
 
@@ -175,9 +184,12 @@ async fn log_in(paths: &Paths, store: SessionStore, args: &OpenArgs) -> Result<(
     }
     session?;
 
-    let accounts = bank.accounts().await?;
-    println!("\nDone. Accounts found: {}.", accounts.len());
-    if let Some(first) = Balance::of(&accounts).first() {
+    let products = bank.products().await?;
+    println!("\nDone. Accounts found: {}.", products.accounts.len());
+    if let Some(note) = products.note() {
+        println!("{note}");
+    }
+    if let Some(first) = Balance::of(&products.accounts).first() {
         println!(
             "Try `bcol balance` or `bcol transactions {}`.",
             first.account

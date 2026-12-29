@@ -147,6 +147,8 @@ fn bank(question: &Value) -> Response {
                 "currency": "COP",
                 "balances": {"available": 50_000},
             },
+        ], "products": [
+            {"products": [{"type": "TARJETA", "description": "Personal Visa"}]},
         ]})
     } else {
         let movement = |date: &str, description: &str, amount: f64| {
@@ -342,7 +344,8 @@ fn lists_accounts_in_every_format() {
             "number,name,kind,currency,available\n\
              10000001234,Viajes,savings,COP,1234567.89\n\
              20000005678,,checking,COP,50000\n",
-        );
+        )
+        .stderr(contains("without a balance: Personal Visa."));
     let output = computer
         .bcol(&["balance", "--format", "json"])
         .output()
@@ -509,6 +512,8 @@ fn serves_read_only_tools_over_mcp() {
     let first = &accounts["structuredContent"]["accounts"][0];
     assert_eq!(first["account"], "1234");
     assert_eq!(first["available"], json!(1_234_567.89));
+    let others = &accounts["structuredContent"]["other_products"];
+    assert_eq!(*others, json!(["Personal Visa"]));
 
     let statement = assistant.call(
         "get_transactions",

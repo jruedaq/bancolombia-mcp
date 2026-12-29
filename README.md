@@ -120,7 +120,7 @@ Inicia sesión con `bcol login` y pregunta, por ejemplo:
 
 | Herramienta | Qué hace |
 |---|---|
-| `get_accounts` | Lista las cuentas con su saldo disponible |
+| `get_accounts` | Lista las cuentas con su saldo disponible y menciona tus demás productos |
 | `get_transactions` | Lista los movimientos de una cuenta entre dos fechas, con totales |
 | `session_status` | Indica si tu navegador está conectado, sin consultar al banco |
 
@@ -201,7 +201,7 @@ Es una versión **alfa**. Esto es lo que se ha comprobado:
 | Ingreso, consultas y servidor MCP contra un banco simulado | Probado en macOS, con Edge y Chromium |
 | Cuenta de ahorros real | Funcionan el ingreso, el saldo y los movimientos, en macOS con Edge |
 | Cuenta corriente real | Experimental: falta probarla |
-| Otros productos, como tarjetas de crédito | No aparecen: en la prueba, el banco solo entregó el saldo de las cuentas |
+| Otros productos, como tarjetas de crédito | Solo se mencionan: en la prueba, el banco los listó sin saldo |
 | Linux y Windows | Solo pruebas automáticas, sin navegador |
 
 Compara siempre los resultados con la página o la app del banco. Si algo no coincide, [cuéntalo en un issue](https://github.com/jruedaq/bancolombia-mcp/issues).

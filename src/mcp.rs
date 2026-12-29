@@ -46,6 +46,9 @@ pub async fn serve(store: SessionStore) -> Result<()> {
 #[derive(Debug, Serialize, JsonSchema)]
 struct AccountsResult {
     accounts: Vec<Balance>,
+    /// Names of the customer's other products, such as credit cards, which the
+    /// bank lists without their balance.
+    other_products: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -85,13 +88,15 @@ struct SessionStatus {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "List the customer's Bancolombia accounts with their available balances.",
+        description = "List the customer's Bancolombia accounts with their available balances, \
+                       and name their other products.",
         annotations(title = "List accounts", read_only_hint = true)
     )]
     async fn get_accounts(&self) -> Result<Json<AccountsResult>, String> {
-        let accounts = self.bank.accounts().await.map_err(explain)?;
+        let products = self.bank.products().await.map_err(explain)?;
         Ok(Json(AccountsResult {
-            accounts: Balance::of(&accounts),
+            accounts: Balance::of(&products.accounts),
+            other_products: products.others,
         }))
     }
 

@@ -36,6 +36,33 @@ pub struct Bank {
     store: SessionStore,
 }
 
+/// What the customer has at the bank.
+#[derive(Debug, Clone)]
+pub struct Products {
+    pub accounts: Vec<Account>,
+    /// Names of the others, such as credit cards. The bank lists them without
+    /// their number or balance.
+    pub others: Vec<String>,
+}
+
+impl Products {
+    /// Names what the accounts leave out, if anything.
+    pub fn note(&self) -> Option<String> {
+        let names: Vec<_> = self
+            .others
+            .chunk_by(|a, b| a == b)
+            .map(|same| match same.len() {
+                1 => same[0].clone(),
+                count => format!("{} ({count})", same[0]),
+            })
+            .collect();
+        (!names.is_empty()).then(|| {
+            let names = names.join(", ");
+            format!("The bank lists your other products without a balance: {names}.")
+        })
+    }
+}
+
 /// The movements of one account.
 #[derive(Debug, Clone)]
 pub struct Statement {
@@ -51,9 +78,9 @@ impl Bank {
         Self { store }
     }
 
-    pub async fn accounts(&self) -> Result<Vec<Account>> {
+    pub async fn products(&self) -> Result<Products> {
         let client = self.connect()?.ok_or(Error::NoSession)?;
-        let result = fetch_accounts(&client).await;
+        let result = fetch_products(&client).await;
         self.settle(&client, result).await
     }
 
@@ -103,7 +130,7 @@ impl Bank {
     }
 }
 
-async fn fetch_accounts(client: &BankClient) -> Result<Vec<Account>> {
+async fn fetch_products(client: &BankClient) -> Result<Products> {
     let AccountsResponse { data } = client.query(Query::Accounts).await?;
     if data
         .errors
@@ -112,7 +139,10 @@ async fn fetch_accounts(client: &BankClient) -> Result<Vec<Account>> {
     {
         tracing::warn!("the bank reported errors, so some accounts may be missing");
     }
-    Ok(data.accounts.into_iter().map(Into::into).collect())
+    Ok(Products {
+        accounts: data.accounts.into_iter().map(Into::into).collect(),
+        others: product_names(&data.products),
+    })
 }
 
 async fn fetch_statement(
@@ -120,8 +150,8 @@ async fn fetch_statement(
     query: &AccountQuery,
     period: Period,
 ) -> Result<Statement> {
-    let accounts = fetch_accounts(client).await?;
-    let account = query.find(&accounts)?.clone();
+    let products = fetch_products(client).await?;
+    let account = query.find(&products.accounts)?.clone();
     let transactions = fetch_transactions(client, &account, period).await?;
     let oldest_day = today_in_colombia().saturating_sub(HISTORY_DAYS.days());
     Ok(Statement {
@@ -217,6 +247,9 @@ struct AccountsResponse {
 #[derive(Deserialize)]
 struct AccountsData {
     accounts: Vec<RawAccount>,
+    /// Everything else, in groups.
+    #[serde(default)]
+    products: Value,
     /// What the bank could not load, if anything.
     #[serde(default)]
     errors: Value,
@@ -239,6 +272,17 @@ struct RawAccount {
 struct RawBalances {
     #[serde(deserialize_with = "amount::deserialize")]
     available: Decimal,
+}
+
+/// Reads the names in `[{"products": [{"description": "Personal Visa"}]}]`.
+fn product_names(groups: &Value) -> Vec<String> {
+    let items = |list: &Value| list.as_array().cloned().unwrap_or_default();
+    items(groups)
+        .iter()
+        .flat_map(|group| items(&group["products"]))
+        .filter_map(|product| product["description"].as_str().map(clean))
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 fn pesos() -> String {
@@ -379,7 +423,17 @@ mod tests {
                 "balances": {"available": 0},
             },
         ]);
-        (200, json!({"data": {"accounts": accounts, "errors": []}}))
+        let product = |kind: &str, name: &str| json!({"type": kind, "description": name});
+        let products = json!([
+            {"group": 2, "products": [
+                product("TARJETA", "Personal Visa"),
+                product("TARJETA", "Personal Visa"),
+                product("TARJETA", "e-Card Mastercard"),
+            ]},
+            {"group": 4, "products": [product("FIDUCIARIO", "Fiduciario ")]},
+        ]);
+        let data = json!({"accounts": accounts, "products": products, "errors": []});
+        (200, json!({"data": data}))
     }
 
     fn page(transactions: impl Into<Vec<Value>>) -> Response {
@@ -438,7 +492,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_accounts() {
-        let accounts = bank(&browser_with([])).accounts().await.unwrap();
+        let accounts = bank(&browser_with([])).products().await.unwrap().accounts;
 
         assert_eq!(accounts.len(), 2);
         assert_eq!(accounts[0].name.as_deref(), Some("Viajes"));
@@ -446,6 +500,33 @@ mod tests {
         assert_eq!(accounts[1].name, None);
         assert_eq!(accounts[1].kind, AccountKind::Checking);
         assert_eq!(accounts[1].currency, "COP");
+    }
+
+    #[tokio::test]
+    async fn names_the_products_without_a_balance() {
+        let products = bank(&browser_with([])).products().await.unwrap();
+
+        assert_eq!(products.others.len(), 4);
+        assert_eq!(
+            products.note().unwrap(),
+            "The bank lists your other products without a balance: \
+             Personal Visa (2), e-Card Mastercard, Fiduciario."
+        );
+    }
+
+    #[tokio::test]
+    async fn accounts_do_not_depend_on_the_other_products() {
+        for data in [
+            json!({"accounts": []}),
+            json!({"accounts": [], "products": null}),
+            json!({"accounts": [], "products": [{"products": [{"description": null}]}, 1]}),
+        ] {
+            let browser = FakeBrowser::with_bank(move |_| (200, json!({"data": data})));
+
+            let products = bank(&browser).products().await.unwrap();
+
+            assert_eq!(products.note(), None);
+        }
     }
 
     #[tokio::test]
@@ -563,14 +644,14 @@ mod tests {
     async fn an_expired_session_is_forgotten() {
         let browser = FakeBrowser::with_bank(|_| (401, json!({})));
 
-        let error = bank(&browser).accounts().await.unwrap_err();
+        let error = bank(&browser).products().await.unwrap_err();
 
         assert!(matches!(error, Error::SessionEnded), "{error:?}");
         assert_eq!(error.exit_code(), 3);
         assert!(browser.was_dismissed());
         assert!(browser.store.load().unwrap().is_none());
         assert!(matches!(
-            bank(&browser).accounts().await,
+            bank(&browser).products().await,
             Err(Error::NoSession)
         ));
     }
@@ -580,7 +661,7 @@ mod tests {
         let failure = json!({"message": "Intenta más tarde"});
         let browser = FakeBrowser::with_bank(move |_| (502, failure.clone()));
 
-        let error = bank(&browser).accounts().await.unwrap_err();
+        let error = bank(&browser).products().await.unwrap_err();
 
         assert!(matches!(error, Error::Rejected { status: 502, .. }));
         assert!(bank(&browser).is_connected().await.unwrap());
@@ -598,7 +679,7 @@ mod tests {
             (200, json!({"data": {"accounts": [account]}}))
         });
 
-        let error = bank(&browser).accounts().await.unwrap_err();
+        let error = bank(&browser).products().await.unwrap_err();
 
         let text = format!("{error} {error:?}");
         assert!(text.contains("data.accounts[0].number"), "{text}");
