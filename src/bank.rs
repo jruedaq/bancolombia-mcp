@@ -1,11 +1,12 @@
 //! Read-only queries to the bank through the browser.
 
-use jiff::civil::Date;
+use jiff::{ToSpan as _, civil::Date};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, de};
+use serde_json::Value;
 
 use crate::{
-    client::{BankClient, Query},
+    client::{BankClient, Query, today_in_colombia},
     error::{Error, Result},
     model::{Account, AccountKind, AccountQuery, Period, Transaction, amount},
     session::SessionStore,
@@ -13,6 +14,17 @@ use crate::{
 
 /// Keeps a misbehaving API from trapping us in an endless loop.
 const MAX_PAGES: u32 = 200;
+
+/// Full pages have 20 transactions today. If that changes, it will surely be to
+/// another round number, so any other size belongs to the last page.
+const PAGE_SIZE_STEP: usize = 5;
+
+/// How far back the bank shows transactions. It does not say so when a search
+/// starts earlier.
+const HISTORY_DAYS: i64 = 120;
+
+pub const HISTORY_NOTE: &str =
+    "The bank only shows about the last 4 months, so older transactions may be missing.";
 
 /// Fragments of the error the bank answers with, in lowercase, when a search
 /// has no results.
@@ -30,6 +42,8 @@ pub struct Statement {
     pub account: Account,
     pub period: Period,
     pub transactions: Vec<Transaction>,
+    /// What the customer should know about these results.
+    pub note: Option<&'static str>,
 }
 
 impl Bank {
@@ -90,8 +104,15 @@ impl Bank {
 }
 
 async fn fetch_accounts(client: &BankClient) -> Result<Vec<Account>> {
-    let response: AccountsResponse = client.query(Query::Accounts).await?;
-    Ok(response.data.accounts.into_iter().map(Into::into).collect())
+    let AccountsResponse { data } = client.query(Query::Accounts).await?;
+    if data
+        .errors
+        .as_array()
+        .is_some_and(|errors| !errors.is_empty())
+    {
+        tracing::warn!("the bank reported errors, so some accounts may be missing");
+    }
+    Ok(data.accounts.into_iter().map(Into::into).collect())
 }
 
 async fn fetch_statement(
@@ -102,10 +123,12 @@ async fn fetch_statement(
     let accounts = fetch_accounts(client).await?;
     let account = query.find(&accounts)?.clone();
     let transactions = fetch_transactions(client, &account, period).await?;
+    let oldest_day = today_in_colombia().saturating_sub(HISTORY_DAYS.days());
     Ok(Statement {
         account,
         period,
         transactions,
+        note: (period.from < oldest_day).then_some(HISTORY_NOTE),
     })
 }
 
@@ -114,29 +137,69 @@ async fn fetch_transactions(
     account: &Account,
     period: Period,
 ) -> Result<Vec<Transaction>> {
-    let mut transactions = Vec::new();
-    let mut previous = Vec::new();
+    let mut found = Vec::new();
+    let mut full_page = 0;
     for page in 1..=MAX_PAGES {
-        let query = Query::Transactions {
-            number: account.number.clone(),
-            bank_type: account.bank_type.clone(),
-            from: period.from,
-            to: period.to,
-            page,
+        let batch = match fetch_page(client, account, period, page).await {
+            // The bank answers with a generic failure past the last page.
+            Err(rejection @ Error::Rejected { .. }) if page > 1 => {
+                if !is_complete(client, account, period, &found).await? {
+                    return Err(rejection);
+                }
+                Vec::new()
+            }
+            answer => answer?,
         };
-        let batch = match client.query(query).await {
-            Ok(TransactionsResponse { data }) => data.transactions,
-            Err(Error::Rejected { message, .. }) if means_no_results(&message) => Vec::new(),
-            Err(error) => return Err(error),
-        };
-        // Asking for a page past the end could also repeat the last one.
-        if batch.is_empty() || batch == previous {
-            return Ok(transactions);
+        let size = batch.len();
+        // It could also repeat the last page, or send an empty one.
+        let is_new = !found.ends_with(&batch);
+        if is_new {
+            found.extend(batch);
         }
-        transactions.extend(batch.iter().cloned().map(Transaction::from));
-        previous = batch;
+        if !is_new || size < full_page || !size.is_multiple_of(PAGE_SIZE_STEP) {
+            return Ok(found.into_iter().map(Into::into).collect());
+        }
+        full_page = size;
     }
     Err(Error::TooManyTransactions)
+}
+
+/// Checks that nothing is older than what was `found`, to tell the end of the
+/// results from a real failure.
+async fn is_complete(
+    client: &BankClient,
+    account: &Account,
+    period: Period,
+    found: &[RawTransaction],
+) -> Result<bool> {
+    let oldest_day = found.iter().map(|t| t.date).min().unwrap_or(period.to);
+    let known = found.iter().filter(|t| t.date == oldest_day).count();
+    let rest = Period {
+        from: period.from,
+        to: oldest_day,
+    };
+    Ok(fetch_page(client, account, rest, 1).await?.len() <= known)
+}
+
+/// Asks for some transactions of a period, from the newest to the oldest.
+async fn fetch_page(
+    client: &BankClient,
+    account: &Account,
+    period: Period,
+    page: u32,
+) -> Result<Vec<RawTransaction>> {
+    let query = Query::Transactions {
+        number: account.number.clone(),
+        bank_type: account.bank_type.clone(),
+        from: period.from,
+        to: period.to,
+        page,
+    };
+    match client.query(query).await {
+        Ok(TransactionsResponse { data }) => Ok(data.transactions),
+        Err(Error::Rejected { message, .. }) if means_no_results(&message) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 fn means_no_results(message: &str) -> bool {
@@ -154,6 +217,9 @@ struct AccountsResponse {
 #[derive(Deserialize)]
 struct AccountsData {
     accounts: Vec<RawAccount>,
+    /// What the bank could not load, if anything.
+    #[serde(default)]
+    errors: Value,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +227,9 @@ struct RawAccount {
     #[serde(rename = "type")]
     bank_type: String,
     number: String,
-    name: String,
+    /// The one next to it, `name`, is who owns the account.
+    #[serde(default, rename = "customName")]
+    custom_name: Value,
     #[serde(default = "pesos")]
     currency: String,
     balances: RawBalances,
@@ -181,7 +249,11 @@ impl From<RawAccount> for Account {
     fn from(raw: RawAccount) -> Self {
         Self {
             number: raw.number,
-            name: clean(&raw.name),
+            name: raw
+                .custom_name
+                .as_str()
+                .map(clean)
+                .filter(|name| !name.is_empty()),
             kind: AccountKind::from_bank_type(&raw.bank_type),
             currency: raw.currency,
             available: raw.balances.available,
@@ -294,18 +366,20 @@ mod tests {
             {
                 "type": "CUENTA_DE_AHORRO",
                 "number": "10000001234",
-                "name": "Cuenta de ahorros ",
+                "name": "TITULAR DE PRUEBA",
+                "customName": " Viajes ",
                 "currency": "COP",
                 "balances": {"available": 1_234_567.89},
             },
             {
                 "type": "CUENTA_CORRIENTE",
                 "number": CHECKING,
-                "name": "Cuenta corriente",
+                "name": "TITULAR DE PRUEBA",
+                "customName": null,
                 "balances": {"available": 0},
             },
         ]);
-        (200, json!({"data": {"accounts": accounts}}))
+        (200, json!({"data": {"accounts": accounts, "errors": []}}))
     }
 
     fn page(transactions: impl Into<Vec<Value>>) -> Response {
@@ -322,9 +396,44 @@ mod tests {
         })
     }
 
+    /// Five movements, two of them on the oldest day.
+    fn full_page() -> Response {
+        page([
+            movement("2026/01/31", "PAGO NOMINA", 3_000_000.0, "DEBITO"),
+            movement("2026/01/15", " COMPRA ", -45_900.5, "CREDITO"),
+            movement("2026/01/10", "COMPRA", -10.0, "CREDITO"),
+            movement("2026/01/02", "COMPRA", -10.0, "CREDITO"),
+            movement("2026/01/02", "COMPRA", -10.0, "CREDITO"),
+        ])
+    }
+
     fn no_results() -> Response {
-        let nested = json!({"description": "En este periodo no tienes movimientos."});
-        (409, json!({"errors": [{"message": nested.to_string()}]}))
+        let nested = json!({"description": "Aún no tienes movimientos en este producto."});
+        let reason = "Movimientos no encontrados";
+        (
+            400,
+            json!({"errors": [{"reason": reason, "message": nested.to_string()}]}),
+        )
+    }
+
+    /// How the bank answers both to its own failures and past the last page.
+    fn rejection() -> Response {
+        let message = "Por el momento no podemos continuar con tu solicitud.";
+        (
+            400,
+            json!({"errors": [{"reason": "", "code": "999", "message": message}]}),
+        )
+    }
+
+    fn search(from: &str, to: &str, page: u32) -> Value {
+        json!({
+            "query": "transactions",
+            "number": CHECKING,
+            "type": "CUENTA_CORRIENTE",
+            "from": from,
+            "to": to,
+            "page": page,
+        })
     }
 
     #[tokio::test]
@@ -332,22 +441,17 @@ mod tests {
         let accounts = bank(&browser_with([])).accounts().await.unwrap();
 
         assert_eq!(accounts.len(), 2);
-        assert_eq!(accounts[0].name, "Cuenta de ahorros");
+        assert_eq!(accounts[0].name.as_deref(), Some("Viajes"));
         assert_eq!(accounts[0].available, dec!(1234567.89));
+        assert_eq!(accounts[1].name, None);
         assert_eq!(accounts[1].kind, AccountKind::Checking);
         assert_eq!(accounts[1].currency, "COP");
     }
 
     #[tokio::test]
-    async fn follows_every_page_until_there_are_no_more_results() {
-        let browser = browser_with([
-            page([
-                movement("2026/01/31", "PAGO NOMINA", 3_000_000.0, "DEBITO"),
-                movement("2026/01/15", " COMPRA ", -45_900.5, "CREDITO"),
-            ]),
-            page([movement("2026/01/01", "RETIRO", -200_000.0, "CREDITO")]),
-            no_results(),
-        ]);
+    async fn follows_every_page_until_an_incomplete_one() {
+        let last = page([movement("2026/01/01", "RETIRO", -200_000.0, "CREDITO")]);
+        let browser = browser_with([full_page(), last]);
 
         let statement = january_of("5678", &browser).await;
 
@@ -361,34 +465,89 @@ mod tests {
             [
                 (date(2026, 1, 31), "PAGO NOMINA", dec!(3000000)),
                 (date(2026, 1, 15), "COMPRA", dec!(-45900.5)),
+                (date(2026, 1, 10), "COMPRA", dec!(-10)),
+                (date(2026, 1, 2), "COMPRA", dec!(-10)),
+                (date(2026, 1, 2), "COMPRA", dec!(-10)),
                 (date(2026, 1, 1), "RETIRO", dec!(-200000)),
             ]
         );
-        let search = |page: u32| {
-            json!({
-                "query": "transactions",
-                "number": CHECKING,
-                "type": "CUENTA_CORRIENTE",
-                "from": "2026-01-01",
-                "to": "2026-01-31",
-                "page": page,
-            })
-        };
-        let accounts = json!({"query": "accounts"});
         assert_eq!(
             browser.questions(),
-            [accounts, search(1), search(2), search(3)]
+            [
+                json!({"query": "accounts"}),
+                search("2026-01-01", "2026-01-31", 1),
+                search("2026-01-01", "2026-01-31", 2),
+            ]
         );
     }
 
     #[tokio::test]
+    async fn the_bank_rejects_what_comes_after_the_last_page() {
+        let oldest_day = page([
+            movement("2026/01/02", "COMPRA", -10.0, "CREDITO"),
+            movement("2026/01/02", "COMPRA", -10.0, "CREDITO"),
+        ]);
+        let browser = browser_with([full_page(), rejection(), oldest_day]);
+
+        let statement = january_of("5678", &browser).await;
+
+        assert_eq!(statement.transactions.len(), 5);
+        assert_eq!(
+            browser.questions()[2..],
+            [
+                search("2026-01-01", "2026-01-31", 2),
+                search("2026-01-01", "2026-01-02", 1),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn never_hides_that_some_transactions_are_missing() {
+        let more = page([
+            movement("2026/01/02", "COMPRA", -10.0, "CREDITO"),
+            movement("2026/01/02", "COMPRA", -10.0, "CREDITO"),
+            movement("2026/01/01", "RETIRO", -200_000.0, "CREDITO"),
+        ]);
+        for answers in [
+            vec![rejection()],
+            vec![full_page(), rejection(), more],
+            vec![full_page(), rejection(), rejection()],
+        ] {
+            let browser = browser_with(answers);
+            let account = "5678".parse().unwrap();
+            let period = Period {
+                from: date(2026, 1, 1),
+                to: date(2026, 1, 31),
+            };
+
+            let result = bank(&browser).statement(&account, period).await;
+
+            assert!(matches!(result, Err(Error::Rejected { .. })), "{result:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn stops_when_the_bank_repeats_the_last_page() {
-        let only = page([movement("2026/01/15", "COMPRA", -10.0, "CREDITO")]);
-        let browser = browser_with([only.clone(), only]);
+        let browser = browser_with([full_page(), full_page()]);
 
         let statement = january_of("1234", &browser).await;
 
-        assert_eq!(statement.transactions.len(), 1);
+        assert_eq!(statement.transactions.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn explains_that_the_bank_hides_old_transactions() {
+        let today = today_in_colombia();
+        let browser = browser_with([no_results(), no_results()]);
+        let account = "1234".parse().unwrap();
+        for (days, note) in [(120, None), (121, Some(HISTORY_NOTE))] {
+            let from = today.saturating_sub(days.days());
+            let period = Period { from, to: today };
+
+            let statement = bank(&browser).statement(&account, period).await.unwrap();
+
+            assert_eq!(statement.note, note);
+        }
     }
 
     #[tokio::test]

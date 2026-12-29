@@ -69,12 +69,15 @@ struct TransactionsResult {
     #[serde(flatten)]
     totals: Totals,
     transactions: Vec<Transaction>,
+    /// What the user should know about these results.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct SessionStatus {
-    /// Whether the user's browser is there to query the bank. The bank may still
-    /// end the session after a few minutes without use.
+    /// Whether the user's browser is there to query the bank, which may still end
+    /// the session at any moment.
     connected: bool,
 }
 
@@ -92,7 +95,8 @@ impl Server {
     }
 
     #[tool(
-        description = "List the movements of one account between two dates, with totals.",
+        description = "List the movements of one account between two dates, with totals. \
+                       The bank only shows about the last 4 months.",
         annotations(title = "List transactions", read_only_hint = true)
     )]
     async fn get_transactions(
@@ -114,6 +118,7 @@ impl Server {
             currency: statement.account.currency,
             totals: Totals::of(&statement.transactions),
             transactions: statement.transactions,
+            note: statement.note,
         }))
     }
 

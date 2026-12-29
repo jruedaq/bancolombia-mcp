@@ -85,7 +85,7 @@ bcol login
 Se abre la página del banco en tu navegador. Entra como siempre y, cuando veas tus productos, vuelve a la terminal: `bcol` ya puede consultarlos. Deja abierta esa pestaña mientras lo usas.
 
 > [!NOTE]
-> El banco cierra la sesión después de unos minutos sin uso. Cuando pase, o si cierras la pestaña, ejecuta `bcol login` de nuevo.
+> El banco cierra la sesión a los pocos minutos, incluso mientras usas `bcol`. Cuando pase, o si cierras la pestaña, ejecuta `bcol login` de nuevo.
 
 **Para actualizar,** repite el paso 1. Si la extensión también cambió, `bcol login` te pedirá que la recargues.
 
@@ -130,7 +130,7 @@ Inicia sesión con `bcol login` y pregunta, por ejemplo:
 |---|---|
 | `bcol login` | Inicia sesión con tu navegador |
 | `bcol balance` | Muestra los saldos sin revelar los números de cuenta |
-| `bcol accounts` | Lista los productos con su número completo y saldo |
+| `bcol accounts` | Lista las cuentas con su número completo y saldo |
 | `bcol transactions <cuenta>` | Lista los movimientos de los últimos 30 días |
 | `bcol status` | Muestra si tu navegador está conectado |
 | `bcol logout` | Desconecta tu navegador |
@@ -141,6 +141,8 @@ Para indicar la cuenta bastan sus últimos 4 dígitos. Las fechas van como `2026
 ```sh
 bcol transactions 1234 --from 2026-01-01 --to 2026-01-31
 ```
+
+El banco solo entrega los movimientos de los últimos 4 meses, aproximadamente.
 
 `balance`, `accounts` y `transactions` también entregan JSON y CSV:
 
@@ -197,8 +199,9 @@ Es una versión **alfa**. Esto es lo que se ha comprobado:
 | Qué | Estado |
 |---|---|
 | Ingreso, consultas y servidor MCP contra un banco simulado | Probado en macOS, con Edge y Chromium |
-| Cuentas reales de Bancolombia | El ingreso funciona; falta validar las consultas |
-| Cuentas corrientes y tarjetas de crédito | Experimental |
+| Cuenta de ahorros real | Funcionan el ingreso, el saldo y los movimientos, en macOS con Edge |
+| Cuenta corriente real | Experimental: falta probarla |
+| Otros productos, como tarjetas de crédito | No aparecen: en la prueba, el banco solo entregó el saldo de las cuentas |
 | Linux y Windows | Solo pruebas automáticas, sin navegador |
 
 Compara siempre los resultados con la página o la app del banco. Si algo no coincide, [cuéntalo en un issue](https://github.com/jruedaq/bancolombia-mcp/issues).

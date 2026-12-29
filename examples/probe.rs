@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let accounts = match accounts {
         Ok(accounts) => accounts,
         Err(error) => {
-            println!("{}", mask_digits(&error.to_string()));
+            println!("{}", describe_error(&error));
             return Ok(());
         }
     };
@@ -79,7 +79,7 @@ async fn describe_transactions(client: &BankClient, number: &str, kind: &str) {
         let page: Value = match client.query(query).await {
             Ok(page) => page,
             Err(error) => {
-                println!("page {key}: {}", mask_digits(&error.to_string()));
+                println!("page {key}: {}", describe_error(&error));
                 return;
             }
         };
@@ -202,6 +202,15 @@ fn is_code(text: &str) -> bool {
         .chars()
         .all(|c| c.is_ascii_uppercase() || c == '_' || c == ' ');
     upper && (text.contains('_') || WORDS.contains(&text))
+}
+
+fn describe_error(error: &Error) -> String {
+    match error {
+        Error::Rejected { status, message } => {
+            format!("rejected with HTTP {status}: {}", mask_digits(message))
+        }
+        other => other.to_string(),
+    }
 }
 
 fn code_or_mask(text: &str) -> String {

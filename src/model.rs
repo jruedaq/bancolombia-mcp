@@ -53,7 +53,8 @@ impl AccountKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Account {
     pub number: String,
-    pub name: String,
+    /// Name that the customer gave to the account.
+    pub name: Option<String>,
     pub kind: AccountKind,
     pub currency: String,
     #[serde(serialize_with = "amount::serialize")]
@@ -76,8 +77,8 @@ impl Account {
 pub struct Balance {
     /// Last digits of the account number, enough to tell it from the others.
     pub account: String,
-    /// Name the bank or the customer gave to the account.
-    pub name: String,
+    /// Name that the customer gave to the account.
+    pub name: Option<String>,
     pub kind: AccountKind,
     pub currency: String,
     /// Money available right now.
@@ -261,7 +262,7 @@ mod tests {
     fn account(number: &str) -> Account {
         Account {
             number: number.to_owned(),
-            name: "Prueba".to_owned(),
+            name: Some("Prueba".to_owned()),
             kind: AccountKind::Savings,
             currency: "COP".to_owned(),
             available: dec!(1500000.50),

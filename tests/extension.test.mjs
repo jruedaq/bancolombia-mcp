@@ -110,8 +110,8 @@ class Browser {
   }
 
   /** The web app makes a request, and the bank answers it. */
-  request({ status = 200, method = "GET", ...page } = {}) {
-    this.transfer({ ...PAGE, method, url: ACCOUNTS, ...page }, HEADERS, status);
+  request({ status = 200, method = "GET", headers = HEADERS, ...page } = {}) {
+    this.transfer({ ...PAGE, method, url: ACCOUNTS, ...page }, headers, status);
   }
 
   /** Someone ran `bcol login`, and the customer logged in. */
@@ -187,6 +187,15 @@ test("asks for the accounts from the bank's page, as the web app does", async ()
   });
   assert.match(id, /^[\da-f-]{36}$/);
   assert.match(time, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d:\d{3}$/);
+});
+
+test("sends cookies only if the web app does", async () => {
+  const headers = HEADERS.filter(({ name }) => name !== "Cookie");
+  const browser = new Browser();
+
+  await ask(browser.login({ headers }), { query: "accounts" });
+
+  assert.equal(browser.requests[0].credentials, "omit");
 });
 
 test("asks for the transactions of one account", async () => {

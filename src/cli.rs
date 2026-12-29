@@ -126,7 +126,12 @@ impl Cli {
             Command::Transactions(args) => {
                 let period = Period::new(args.from, args.to, today_in_colombia())?;
                 let statement = Bank::new(store).statement(&args.account, period).await?;
-                output::statement(&mut out, &statement, args.output.format)
+                output::statement(&mut out, &statement, args.output.format)?;
+                if let Some(note) = statement.note {
+                    // Apart from the results, which another program could be reading.
+                    eprintln!("{note}");
+                }
+                Ok(())
             }
             Command::Status => show_status(&Bank::new(store)).await,
             Command::Logout => log_out(&Bank::new(store)).await,
@@ -180,7 +185,7 @@ async fn log_in(paths: &Paths, store: SessionStore, args: &OpenArgs) -> Result<(
     }
     println!(
         "Leave the bank's tab open: bcol works through it. \
-         The bank ends the session after a few minutes without use."
+         The bank ends the session after a few minutes, even while you use bcol."
     );
     Ok(())
 }

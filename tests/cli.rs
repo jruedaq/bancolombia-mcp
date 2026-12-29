@@ -133,19 +133,31 @@ fn bank(question: &Value) -> Response {
             {
                 "type": "CUENTA_DE_AHORRO",
                 "number": SAVINGS,
-                "name": "Ahorros de prueba",
+                "name": "TITULAR DE PRUEBA",
+                "customName": "Viajes",
                 "currency": "COP",
                 "balances": {"available": 1_234_567.89},
             },
             {
                 "type": "CUENTA_CORRIENTE",
                 "number": CHECKING,
-                "name": "Corriente de prueba",
+                "name": "TITULAR DE PRUEBA",
+                "customName": null,
                 "currency": "COP",
                 "balances": {"available": 50_000},
             },
         ]})
     } else {
+        let movement = |date: &str, description: &str, amount: f64| {
+            let kind = if amount < 0.0 { "CREDITO" } else { "DEBITO" };
+            json!({
+                "transactionDate": date,
+                "description": description,
+                "amount": amount,
+                "type": kind,
+                "reference1": null,
+            })
+        };
         let transactions = match question["page"].as_u64().unwrap() {
             1 => json!([
                 {
@@ -155,20 +167,12 @@ fn bank(question: &Value) -> Response {
                     "type": "DEBITO",
                     "reference1": "REF-1",
                 },
-                {
-                    "transactionDate": "2026/01/15",
-                    "description": "COMPRA EN CAFE",
-                    "amount": -12_500.5,
-                    "type": "CREDITO",
-                },
+                movement("2026/01/15", "COMPRA EN CAFE", -12_500.5),
+                movement("2026/01/14", "COMPRA EN LIBRERIA", -40_000.0),
+                movement("2026/01/10", "PAGO DE SERVICIOS", -85_000.0),
+                movement("2026/01/02", "ABONO INTERESES", 150.5),
             ]),
-            2 => json!([{
-                "transactionDate": "2026/01/01",
-                "description": "RETIRO EN CAJERO",
-                "amount": -200_000,
-                "type": "CREDITO",
-            }]),
-            _ => json!([]),
+            _ => json!([movement("2026/01/01", "RETIRO EN CAJERO", -200_000.0)]),
         };
         json!({"transactions": transactions})
     };
@@ -335,8 +339,8 @@ fn lists_accounts_in_every_format() {
         .success()
         .stdout(
             "number,name,kind,currency,available\n\
-             10000001234,Ahorros de prueba,savings,COP,1234567.89\n\
-             20000005678,Corriente de prueba,checking,COP,50000\n",
+             10000001234,Viajes,savings,COP,1234567.89\n\
+             20000005678,,checking,COP,50000\n",
         );
     let output = computer
         .bcol(&["balance", "--format", "json"])
@@ -347,14 +351,14 @@ fn lists_accounts_in_every_format() {
         json!([
             {
                 "account": "1234",
-                "name": "Ahorros de prueba",
+                "name": "Viajes",
                 "kind": "savings",
                 "currency": "COP",
                 "available": 1_234_567.89,
             },
             {
                 "account": "5678",
-                "name": "Corriente de prueba",
+                "name": null,
                 "kind": "checking",
                 "currency": "COP",
                 "available": 50_000,
@@ -377,13 +381,17 @@ fn lists_every_page_of_movements() {
             "date,description,amount,reference\n\
              2026-01-31,PAGO DE NOMINA,3000000,REF-1\n\
              2026-01-15,COMPRA EN CAFE,-12500.5,\n\
+             2026-01-14,COMPRA EN LIBRERIA,-40000,\n\
+             2026-01-10,PAGO DE SERVICIOS,-85000,\n\
+             2026-01-02,ABONO INTERESES,150.5,\n\
              2026-01-01,RETIRO EN CAJERO,-200000,\n",
-        );
+        )
+        .stderr(contains("last 4 months"));
     computer
         .bcol(&[&["transactions", "1234"], &range[..]].concat())
         .assert()
         .success()
-        .stdout(contains("Net $2.787.499,50").and(contains('\u{1b}').not()));
+        .stdout(contains("Net $2.662.650,00").and(contains('\u{1b}').not()));
 }
 
 #[test]
@@ -494,7 +502,9 @@ fn serves_read_only_tools_over_mcp() {
     );
 
     let accounts = assistant.call("get_accounts", json!({}));
-    assert!(!accounts.to_string().contains(SAVINGS));
+    for private in [SAVINGS, "TITULAR"] {
+        assert!(!accounts.to_string().contains(private), "{accounts}");
+    }
     let first = &accounts["structuredContent"]["accounts"][0];
     assert_eq!(first["account"], "1234");
     assert_eq!(first["available"], json!(1_234_567.89));
@@ -504,9 +514,11 @@ fn serves_read_only_tools_over_mcp() {
         json!({"account": "1234", "from": "2026-01-01", "to": "2026-01-31"}),
     );
     let statement = &statement["structuredContent"];
-    assert_eq!(statement["transactions"].as_array().unwrap().len(), 3);
-    assert_eq!(statement["money_out"], json!(212_500.5));
-    assert_eq!(statement["net"], json!(2_787_499.5));
+    assert_eq!(statement["transactions"].as_array().unwrap().len(), 6);
+    assert_eq!(statement["money_out"], json!(337_500.5));
+    assert_eq!(statement["net"], json!(2_662_650));
+    let note = statement["note"].as_str().unwrap();
+    assert!(note.contains("last 4 months"), "{note}");
 
     let status = assistant.call("session_status", json!({}));
     assert_eq!(status["structuredContent"], json!({"connected": true}));

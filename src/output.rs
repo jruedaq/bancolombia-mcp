@@ -34,11 +34,14 @@ pub fn accounts(out: &mut impl Write, accounts: &[Account], format: Format) -> R
         }
         Format::Table => {
             let mut table = table(["Type", "Number", "Name", "Available balance"], 3);
+            if accounts.iter().all(|account| account.name.is_none()) {
+                hide(&mut table, 2);
+            }
             for account in accounts {
                 table.add_row([
                     Cell::new(account.kind.label()),
                     Cell::new(&account.number),
-                    Cell::new(&account.name),
+                    Cell::new(account.name.as_deref().unwrap_or_default()),
                     Cell::new(money(account.available, &account.currency)),
                 ]);
             }
@@ -90,6 +93,9 @@ pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) ->
                 return Ok(writeln!(out, "No transactions.")?);
             }
             let mut table = table(["Date", "Description", "Amount", "Reference"], 2);
+            if transactions.iter().all(|t| t.reference.is_none()) {
+                hide(&mut table, 3);
+            }
             for transaction in transactions {
                 let color = if transaction.amount.is_sign_negative() {
                     Color::Red
@@ -102,11 +108,6 @@ pub fn statement(out: &mut impl Write, statement: &Statement, format: Format) ->
                     Cell::new(money(transaction.amount, &account.currency)).fg(color),
                     Cell::new(transaction.reference.as_deref().unwrap_or_default()),
                 ]);
-            }
-            if transactions.iter().all(|t| t.reference.is_none())
-                && let Some(references) = table.column_mut(3)
-            {
-                references.set_constraint(ColumnConstraint::Hidden);
             }
             let totals = Totals::of(transactions);
             Ok(writeln!(
@@ -152,6 +153,12 @@ fn table<const N: usize>(headers: [&str; N], amount_column: usize) -> Table {
     table
 }
 
+fn hide(table: &mut Table, column: usize) {
+    if let Some(column) = table.column_mut(column) {
+        column.set_constraint(ColumnConstraint::Hidden);
+    }
+}
+
 fn json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
     serde_json::to_writer_pretty(&mut *out, value).map_err(|error| Error::Output(error.into()))?;
     Ok(writeln!(out)?)
@@ -193,7 +200,7 @@ mod tests {
     fn account() -> Account {
         Account {
             number: "10000001234".to_owned(),
-            name: "Cuenta de ahorros".to_owned(),
+            name: None,
             kind: AccountKind::Savings,
             currency: "COP".to_owned(),
             available: dec!(1234567.89),
@@ -209,6 +216,7 @@ mod tests {
                 to: date(2026, 1, 31),
             },
             transactions,
+            note: None,
         }
     }
 
