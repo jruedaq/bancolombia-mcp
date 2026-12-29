@@ -1,7 +1,8 @@
 //! MCP server: lets an AI assistant read accounts and movements.
 //!
 //! Every tool is read-only and none of them accepts credentials. Accounts are
-//! identified by their last digits, so full numbers never reach the model.
+//! identified by their last digits, and so are the phones, identity documents
+//! and accounts that transactions mention: full numbers never reach the model.
 
 use jiff::civil::Date;
 use rmcp::{
@@ -96,7 +97,8 @@ impl Server {
 
     #[tool(
         description = "List the movements of one account between two dates, with totals. \
-                       The bank only shows about the last 4 months.",
+                       The bank only shows about the last 4 months. Long numbers in their \
+                       texts are shortened to the last digits, as in *1234.",
         annotations(title = "List transactions", read_only_hint = true)
     )]
     async fn get_transactions(
@@ -117,7 +119,11 @@ impl Server {
             to: period.to,
             currency: statement.account.currency,
             totals: Totals::of(&statement.transactions),
-            transactions: statement.transactions,
+            transactions: statement
+                .transactions
+                .into_iter()
+                .map(Transaction::masked)
+                .collect(),
             note: statement.note,
         }))
     }

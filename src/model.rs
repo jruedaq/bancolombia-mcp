@@ -14,6 +14,13 @@ use crate::error::{Error, Result};
 /// Fewer digits than this could match the wrong account by accident.
 const MIN_ACCOUNT_DIGITS: usize = 4;
 
+/// Numbers at least this long could be somebody's phone, identity document or
+/// account.
+const MIN_PERSONAL_DIGITS: usize = 7;
+
+/// What people write between the digits of a long number.
+const DIGIT_SEPARATORS: [char; 3] = ['-', '.', ' '];
+
 const DEFAULT_PERIOD_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -95,7 +102,7 @@ impl Balance {
             .zip(shortest_endings(&numbers))
             .map(|(account, ending)| Self {
                 account: ending.to_owned(),
-                name: account.name.clone(),
+                name: account.name.as_deref().map(mask_long_numbers),
                 kind: account.kind,
                 currency: account.currency.clone(),
                 available: account.available,
@@ -192,6 +199,35 @@ pub struct Transaction {
     #[schemars(with = "f64")]
     pub amount: Decimal,
     pub reference: Option<String>,
+}
+
+impl Transaction {
+    /// Shortens the long numbers in its texts, which often identify other people.
+    pub fn masked(self) -> Self {
+        Self {
+            description: mask_long_numbers(&self.description),
+            reference: self.reference.as_deref().map(mask_long_numbers),
+            ..self
+        }
+    }
+}
+
+/// Leaves only the last digits of each long number, as in `*1234`.
+fn mask_long_numbers(text: &str) -> String {
+    let in_number = |c: &char| c.is_ascii_digit() || DIGIT_SEPARATORS.contains(c);
+    let characters: Vec<_> = text.chars().collect();
+    characters
+        .chunk_by(|a, b| in_number(a) == in_number(b))
+        .map(|run| {
+            let run = String::from_iter(run);
+            let digits = digits(&run);
+            if digits.len() < MIN_PERSONAL_DIGITS {
+                return run;
+            }
+            let masked = format!("*{}", ending(&digits, MIN_ACCOUNT_DIGITS));
+            run.replace(run.trim_matches(DIGIT_SEPARATORS), &masked)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -344,6 +380,16 @@ mod tests {
     }
 
     #[test]
+    fn balances_shorten_the_number_in_a_name() {
+        let named = Account {
+            name: Some("Ahorro 100-000012-34".to_owned()),
+            ..account("10000001234")
+        };
+        let balances = Balance::of(&[named]);
+        assert_eq!(balances[0].name.as_deref(), Some("Ahorro *1234"));
+    }
+
+    #[test]
     fn balances_lead_back_to_their_account() {
         let accounts = [account("10000011234"), account("20000021234")];
         for (balance, account) in Balance::of(&accounts).iter().zip(&accounts) {
@@ -365,6 +411,33 @@ mod tests {
             Period::new(Some(date(2026, 3, 16)), None, today),
             Err(Error::InvalidPeriod { .. })
         ));
+    }
+
+    #[test]
+    fn masked_transactions_keep_only_the_ending_of_long_numbers() {
+        let cases = [
+            ("TRANSF A NEQUI 9990001234", "TRANSF A NEQUI *1234"),
+            ("CTA 100-000012-34, CC 9.990.005.678", "CTA *1234, CC *5678"),
+            ("999 000 1234 - José", "*1234 - José"),
+            ("1234567", "*4567"),
+            ("PAGO PSE 123456", "PAGO PSE 123456"),
+            ("CUOTA 1 DE 12 - 2026", "CUOTA 1 DE 12 - 2026"),
+            ("", ""),
+        ];
+        for (text, expected) in cases {
+            let transaction = Transaction {
+                date: date(2026, 1, 5),
+                description: text.to_owned(),
+                amount: dec!(-1234567.89),
+                reference: Some(text.to_owned()),
+            };
+
+            let masked = transaction.clone().masked();
+
+            assert_eq!(masked.description, expected);
+            assert_eq!(masked.reference.as_deref(), Some(expected));
+            assert_eq!(masked.amount, transaction.amount);
+        }
     }
 
     #[test]

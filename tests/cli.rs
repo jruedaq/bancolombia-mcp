@@ -21,6 +21,7 @@ use tempfile::TempDir;
 
 const SAVINGS: &str = "10000001234";
 const CHECKING: &str = "20000005678";
+const PHONE: &str = "9990004321";
 
 type Response = (u16, Value);
 
@@ -165,7 +166,7 @@ fn bank(question: &Value) -> Response {
                     "description": "PAGO DE NOMINA",
                     "amount": 3_000_000,
                     "type": "DEBITO",
-                    "reference1": "REF-1",
+                    "reference1": PHONE,
                 },
                 movement("2026/01/15", "COMPRA EN CAFE", -12_500.5),
                 movement("2026/01/14", "COMPRA EN LIBRERIA", -40_000.0),
@@ -379,7 +380,7 @@ fn lists_every_page_of_movements() {
         .success()
         .stdout(
             "date,description,amount,reference\n\
-             2026-01-31,PAGO DE NOMINA,3000000,REF-1\n\
+             2026-01-31,PAGO DE NOMINA,3000000,9990004321\n\
              2026-01-15,COMPRA EN CAFE,-12500.5,\n\
              2026-01-14,COMPRA EN LIBRERIA,-40000,\n\
              2026-01-10,PAGO DE SERVICIOS,-85000,\n\
@@ -513,8 +514,10 @@ fn serves_read_only_tools_over_mcp() {
         "get_transactions",
         json!({"account": "1234", "from": "2026-01-01", "to": "2026-01-31"}),
     );
+    assert!(!statement.to_string().contains(PHONE), "{statement}");
     let statement = &statement["structuredContent"];
     assert_eq!(statement["transactions"].as_array().unwrap().len(), 6);
+    assert_eq!(statement["transactions"][0]["reference"], "*4321");
     assert_eq!(statement["money_out"], json!(337_500.5));
     assert_eq!(statement["net"], json!(2_662_650));
     let note = statement["note"].as_str().unwrap();

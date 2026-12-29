@@ -187,7 +187,7 @@ La extensión solo sabe hacer dos consultas: tus cuentas y los movimientos de un
 
 - **La sesión del banco no sale de tu navegador.** La extensión la tiene solo en memoria, y la olvida cuando cierras la pestaña, ejecutas `bcol logout` o pasan diez minutos sin uso.
 - **Mientras esté abierta, los programas de tu usuario pueden consultar tus cuentas.** `bcol` los atiende en un puerto local que exige una clave aleatoria, guardada en `~/.local/state/bcol/session.json` (en Windows, `%LOCALAPPDATA%\bcol`). En macOS y Linux solo tu usuario puede leer ese archivo. No uses `bcol` en equipos compartidos.
-- **El asistente ve lo que consulta.** Con el servidor MCP, los saldos y movimientos llegan al proveedor de tu asistente, por ejemplo Anthropic si usas Claude. Las descripciones pueden traer nombres de otras personas. De los números de cuenta solo se envían los últimos dígitos.
+- **El asistente ve lo que consulta.** Con el servidor MCP, los saldos y movimientos llegan al proveedor de tu asistente, por ejemplo Anthropic si usas Claude. Las descripciones pueden traer nombres de otras personas. De los números largos, como cuentas, teléfonos o documentos, solo se envían los últimos dígitos.
 - **La extensión pide lo mínimo:** ver las peticiones de la banca en línea, hacer las suyas desde esa pestaña y comunicarse con `bcol`. No lee el formulario de ingreso, no modifica la página ni contacta otros servidores.
 
 Para reportar una vulnerabilidad, sigue las indicaciones de [SECURITY.md](SECURITY.md).
