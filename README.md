@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="https://github.com/jruedaq/bancolombia-mcp/actions/workflows/ci.yml"><img src="https://github.com/jruedaq/bancolombia-mcp/actions/workflows/ci.yml/badge.svg" alt="Estado de las pruebas"></a>
-  <a href="#estado-del-proyecto"><img src="https://img.shields.io/badge/estado-alfa-ff8a5c" alt="Estado: alfa"></a>
-  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-servidor_local-0e3b30?logo=modelcontextprotocol&logoColor=white" alt="Servidor MCP local"></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.88+-0e3b30?logo=rust&logoColor=white" alt="Rust 1.88 o posterior"></a>
-  <a href="#licencia"><img src="https://img.shields.io/badge/licencia-MIT_o_Apache--2.0-0e3b30" alt="Licencia MIT o Apache 2.0"></a>
+  <a href="#estado-del-proyecto"><img src="https://img.shields.io/badge/estado-alfa-fdda24" alt="Estado: alfa"></a>
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-servidor_local-2c2a29?logo=modelcontextprotocol&logoColor=white" alt="Servidor MCP local"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.88+-2c2a29?logo=rust&logoColor=white" alt="Rust 1.88 o posterior"></a>
+  <a href="#licencia"><img src="https://img.shields.io/badge/licencia-MIT_o_Apache--2.0-2c2a29" alt="Licencia MIT o Apache 2.0"></a>
 </p>
 
 Consulta tus cuentas de Bancolombia desde Claude u otro asistente compatible con [MCP](https://modelcontextprotocol.io), o directamente en la terminal con el comando `bcol`.
